@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "manga-translator-agent"
+version = "0.1.0"
+description = "Local tool-calling Japanese-to-English manga translation backend and Firefox WebExtension"
+requires-python = ">=3.11"
+dependencies = [
+    "pillow>=10.0",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+local-ocr = [
+    "manga-ocr>=0.1.11",
+]
+dev = [
+    "pytest>=8.0",
+    "selenium>=4.0",
+]
+
+[project.scripts]
+manga-agent = "manga_agent.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+manga_agent = ["data/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
