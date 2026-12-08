@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "project": "manga-translator-agent",
+  "description": "Project acceptance specification for manga-translator-agent including real Firefox WebExtension E2E verification.",
+  "readiness_categories": ["unit", "build", "security"],
+  "checks": [
+    {
+      "id": "pytest-unit",
+      "title": "Python backend unit and integration tests",
+      "requirement_ref": "REQ-MANGA-01",
+      "category": "unit",
+      "type": "command",
+      "expected_behavior": "All Python unit, storage, layout, dictionary, RTL detector/OCR, provider, tool registry, hybrid agent, and HTTP server tests pass offline.",
+      "mandatory": true,
+      "review_required": true,
+      "execution": {
+        "command": ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-m", "pytest", "-q", "--ignore=tests/e2e"],
+        "env": {"PYTHONPATH": "src"},
+        "timeout_seconds": 180
+      }
+    },
+    {
+      "id": "extension-node-tests",
+      "title": "Firefox WebExtension helper unit tests",
+      "requirement_ref": "REQ-MANGA-02",
+      "category": "unit",
+      "type": "command",
+      "expected_behavior": "All Node tests for overlay coordinate scaling, prefetch selection, and series slug derivation pass.",
+      "mandatory": true,
+      "review_required": true,
+      "execution": {
+        "command": ["node", "--test", "extension/tests/overlay_math.test.mjs"],
+        "timeout_seconds": 60
+      }
+    },
+    {
+      "id": "manifest-valid",
+      "title": "Firefox Manifest V3 validation",
+      "requirement_ref": "REQ-MANGA-03",
+      "category": "build",
+      "type": "command",
+      "expected_behavior": "extension/manifest.json is valid JSON with manifest_version 3 and browser_specific_settings.gecko.id.",
+      "mandatory": true,
+      "review_required": true,
+      "execution": {
+        "command": ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-c", "import json; m=json.load(open('extension/manifest.json')); assert m['manifest_version']==3; assert m['browser_specific_settings']['gecko']['id']"],
+        "timeout_seconds": 30
+      }
+    },
+    {
+      "id": "firefox-e2e",
+      "title": "Real Mozilla Firefox WebExtension E2E workflow verification",
+      "requirement_ref": "REQ-MANGA-04",
+      "category": "behavior",
+      "type": "command",
+      "expected_behavior": "Real headless Firefox loads extension/ as a temporary add-on, captures manga page from reader fixture, translates via live 127.0.0.1 backend, aligns overlays within 6px, and toggles original Japanese via Alt+T.",
+      "mandatory": true,
+      "review_required": true,
+      "execution": {
+        "command": ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-m", "pytest", "tests/e2e/test_firefox_extension.py", "-v"],
+        "env": {"PYTHONPATH": "src"},
+        "timeout_seconds": 180
+      }
+    },
+    {
+      "id": "codex-readonly-review",
+      "title": "Read-only Codex architecture and extension audit",
+      "requirement_ref": "REQ-MANGA-05",
+      "category": "investigation",
+      "type": "agent",
+      "expected_behavior": "Read-only Codex reviewer verifies RTL sorting, tool-calling escalation (vision crop + bubble-fit repair + glossary), localhost payload guards, Firefox MV3 extension overlay alignment, and E2E test rigor.",
+      "mandatory": true,
+      "review_required": true,
+      "execution": {
+        "agent_mode": "investigation",
+        "provider": "codex",
+        "instructions": {
+          "objective": "Audit the assembled manga-translator-agent candidate against docs/implementation-plan.md. Verify: (1) RTL bubble sorting handles wide spanning narration boxes, (2) agent uses fast-path plus genuine tool-calling escalation for low OCR / SFX / bubble overflow with loop guards, (3) HTTP server binds 127.0.0.1 and enforces payload guards + cache deduplication, (4) Firefox extension properly captures images, maps overlays to display size, and toggles cleanly on Alt+T, and (5) real Firefox E2E test genuinely exercises the browser workflow. Report any defects concisely."
+        },
+        "limits": {
+          "timeout_seconds": 300
+        }
+      }
+    }
+  ]
+}

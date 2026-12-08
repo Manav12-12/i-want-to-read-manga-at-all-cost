@@ -1,0 +1,304 @@
+{
+  "version": 1,
+  "plan_id": "manga-translator-agent-v1",
+  "goal": "Implement manga-translator-agent per docs/implementation-plan.md: local Python tool-calling translation backend + Firefox WebExtension overlay UI + real Firefox E2E verification.",
+  "delivery_target": {
+    "mode": "shared_codebase",
+    "target_ref": "refs/templars/delivered/manga-translator-agent"
+  },
+  "workflow_path": "WORKFLOW.md",
+  "acceptance_path": "acceptance.json",
+  "tasks": [
+    {
+      "id": "task-1-storage",
+      "title": "Core models and SQLite WAL storage",
+      "objective": "Implement Task 1 of docs/implementation-plan.md: create pyproject.toml (including [tool.setuptools.package-data] manga_agent=['data/*.json'], dependencies pillow and httpx, pytest pythonpath=['src'], CLI manga-agent), src/manga_agent/__init__.py, src/manga_agent/models.py, src/manga_agent/storage.py (SQLite WAL glossary, rolling page history, and SHA-256 translation cache), and tests/test_storage.py. Run pytest to verify.",
+      "acceptance_criteria": [
+        "Glossary upsert/lookup, rolling page history, and SHA-256 translation cache roundtrip cleanly in SQLite WAL mode.",
+        "Cached translations return cache_hit=True.",
+        "tests/test_storage.py passes."
+      ],
+      "owned_paths": [
+        "pyproject.toml",
+        "src/manga_agent/__init__.py",
+        "src/manga_agent/models.py",
+        "src/manga_agent/storage.py",
+        "tests/test_storage.py"
+      ],
+      "expected_outputs": [
+        "pyproject.toml",
+        "src/manga_agent/__init__.py",
+        "src/manga_agent/models.py",
+        "src/manga_agent/storage.py",
+        "tests/test_storage.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-2-layout-dict",
+      "title": "Deterministic bubble layout solver and local JMdict lexicon",
+      "objective": "Implement Task 2 of docs/implementation-plan.md: create src/manga_agent/layout.py (fit_text_to_bubble), src/manga_agent/dictionary.py (JMdictLookup), src/manga_agent/data/jmdict_core.json (at least 80 manga terms, honorifics, pronouns, Kansai-ben particles, and SFX), and tests/test_layout_and_dict.py. Run pytest to verify.",
+      "depends_on": ["task-1-storage"],
+      "acceptance_criteria": [
+        "fit_text_to_bubble fits concise text cleanly and reports fits=False, overflow_ratio>1.0, and accurate max_chars_hint for narrow-bubble overflow.",
+        "JMdictLookup loads bundled jmdict_core.json with >=80 entries and handles missing terms cleanly.",
+        "tests/test_layout_and_dict.py passes."
+      ],
+      "owned_paths": [
+        "src/manga_agent/layout.py",
+        "src/manga_agent/dictionary.py",
+        "src/manga_agent/data/jmdict_core.json",
+        "tests/test_layout_and_dict.py"
+      ],
+      "expected_outputs": [
+        "src/manga_agent/layout.py",
+        "src/manga_agent/dictionary.py",
+        "src/manga_agent/data/jmdict_core.json",
+        "tests/test_layout_and_dict.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-3-detector-ocr",
+      "title": "RTL bubble sorter, detector protocol, and OCR classifier",
+      "objective": "Implement Task 3 of docs/implementation-plan.md: create src/manga_agent/detector.py (sort_bubbles_rtl handling wide spanning narration boxes cleanly, BubbleDetector protocol, ConnectedComponentDetector using Pillow, StaticDetector), src/manga_agent/ocr.py (OcrEngine protocol, classify_ocr_candidate flagging low confidence/garbage/SFX, optional MangaOcrEngine, MockOcrEngine), and tests/test_detector_and_ocr.py. Run pytest to verify.",
+      "depends_on": ["task-1-storage"],
+      "acceptance_criteria": [
+        "sort_bubbles_rtl preserves right-to-left column order even when wide narration boxes span horizontally.",
+        "ConnectedComponentDetector locates bright speech bubbles on generated manga PNGs.",
+        "classify_ocr_candidate flags low-confidence, garbled, and SFX text for vision fallback.",
+        "tests/test_detector_and_ocr.py passes."
+      ],
+      "owned_paths": [
+        "src/manga_agent/detector.py",
+        "src/manga_agent/ocr.py",
+        "tests/test_detector_and_ocr.py"
+      ],
+      "expected_outputs": [
+        "src/manga_agent/detector.py",
+        "src/manga_agent/ocr.py",
+        "tests/test_detector_and_ocr.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-4-providers",
+      "title": "Provider-agnostic LLM and VLM client adapters",
+      "objective": "Implement Task 4 of docs/implementation-plan.md: create src/manga_agent/providers.py (ProviderToolCall, LLMResponse, LLMProvider, OpenAICompatibleProvider, GeminiProvider, OllamaProvider, MockLLMProvider, build_provider_from_env) and tests/test_providers.py. Run pytest to verify.",
+      "depends_on": ["task-1-storage"],
+      "acceptance_criteria": [
+        "build_provider_from_env supports openai, gemini, ollama, and mock via MANGA_AGENT_PROVIDER and validates required keys.",
+        "MockLLMProvider replays scripted tool calls and final responses cleanly.",
+        "tests/test_providers.py passes offline."
+      ],
+      "owned_paths": [
+        "src/manga_agent/providers.py",
+        "tests/test_providers.py"
+      ],
+      "expected_outputs": [
+        "src/manga_agent/providers.py",
+        "tests/test_providers.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-5-tools",
+      "title": "Typed agent tool registry and panel cropper",
+      "objective": "Implement Task 5 of docs/implementation-plan.md: create src/manga_agent/tools.py (ToolContext, ToolRegistry with JSON schemas and strict argument validation for inspect_panel_crop, glossary_lookup, glossary_upsert, get_recent_page_context, jmdict_lookup, check_bubble_fit) and tests/test_tools.py. Run pytest to verify.",
+      "depends_on": ["task-2-layout-dict", "task-3-detector-ocr"],
+      "acceptance_criteria": [
+        "inspect_panel_crop clamps bounds and returns PNG base64 attachment.",
+        "Unknown tool names and missing/invalid argument types return structured errors without raising.",
+        "tests/test_tools.py passes."
+      ],
+      "owned_paths": [
+        "src/manga_agent/tools.py",
+        "tests/test_tools.py"
+      ],
+      "expected_outputs": [
+        "src/manga_agent/tools.py",
+        "tests/test_tools.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-6-agent",
+      "title": "Bounded hybrid fast-path and tool-calling translation agent",
+      "objective": "Implement Task 6 of docs/implementation-plan.md: create src/manga_agent/agent.py (AgentConfig, MangaTranslationAgent with SHA-256 caching, fast-path batch pass, agentic escalation loop for low OCR / SFX / bubble overflow with duplicate-call loop guard, malformed JSON recovery, max_steps and max_total_tokens bounds, and full AgentTrace) and tests/test_agent.py. Run pytest to verify.",
+      "depends_on": ["task-4-providers", "task-5-tools"],
+      "acceptance_criteria": [
+        "Clean pages resolve in fast path and hit SQLite cache on repeat calls.",
+        "Low-confidence OCR escalates to inspect_panel_crop and narrow-bubble overflow triggers check_bubble_fit -> concise rewrite.",
+        "Duplicate/invalid tool call loops terminate cleanly under loop_guard or max_steps.",
+        "tests/test_agent.py passes offline."
+      ],
+      "owned_paths": [
+        "src/manga_agent/agent.py",
+        "tests/test_agent.py"
+      ],
+      "expected_outputs": [
+        "src/manga_agent/agent.py",
+        "tests/test_agent.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-7-server",
+      "title": "Local HTTP backend server and CLI entrypoint",
+      "objective": "Implement Task 7 of docs/implementation-plan.md: create src/manga_agent/server.py (ThreadingHTTPServer bound to 127.0.0.1 with /health, /translate, /glossary/<series_id>, payload size guard returning 413, invalid JSON/base64 returning 400, per-hash in-flight deduplication lock, CORS headers allowing moz-extension:// and http://127.0.0.1) and src/manga_agent/cli.py (manga-agent serve), plus tests/test_server.py. Run pytest to verify.",
+      "depends_on": ["task-6-agent"],
+      "acceptance_criteria": [
+        "/health returns 200 ok JSON.",
+        "/translate returns translated bubbles, serves cache hits on duplicates, returns 400 on invalid base64/JSON, and returns 413 on oversized payloads.",
+        "tests/test_server.py passes."
+      ],
+      "owned_paths": [
+        "src/manga_agent/server.py",
+        "src/manga_agent/cli.py",
+        "tests/test_server.py"
+      ],
+      "expected_outputs": [
+        "src/manga_agent/server.py",
+        "src/manga_agent/cli.py",
+        "tests/test_server.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-8-firefox-ext",
+      "title": "Firefox WebExtension overlay UI, prefetch queue, and Node tests",
+      "objective": "Implement Task 8 of docs/implementation-plan.md: create extension/manifest.json (MV3 with browser_specific_settings.gecko.id='manga-translator-agent@local', content_scripts matching <all_urls> including http://127.0.0.1/*, background script, popup), extension/lib/overlay_math.js, extension/background.js, extension/content.js (must support data-mta-backend attribute on documentElement or browser.storage.local backendUrl so both real users and real-Firefox E2E tests hit the configured local backend, capture manga images via canvas/fetch to base64, render aligned .mta-bubble-overlay divs updated on ResizeObserver, prefetch next pages, and toggle overlay visibility cleanly on Alt+T), extension/overlay.css, extension/popup.html, extension/popup.js, extension/tests/overlay_math.test.mjs, and README.md. Run pytest and node --test to verify.",
+      "depends_on": ["task-7-server"],
+      "acceptance_criteria": [
+        "extension/manifest.json is valid Firefox MV3 with gecko ID and permissions.",
+        "content.js captures visible manga images, calls backend /translate (via background script or fetch respecting data-mta-backend), positions .mta-bubble-overlay boxes accurately over scaled images, and toggles visibility on Alt+T.",
+        "node --test extension/tests/overlay_math.test.mjs passes."
+      ],
+      "owned_paths": [
+        "extension/manifest.json",
+        "extension/lib/overlay_math.js",
+        "extension/background.js",
+        "extension/content.js",
+        "extension/overlay.css",
+        "extension/popup.html",
+        "extension/popup.js",
+        "extension/tests/overlay_math.test.mjs",
+        "README.md"
+      ],
+      "expected_outputs": [
+        "extension/manifest.json",
+        "extension/lib/overlay_math.js",
+        "extension/background.js",
+        "extension/content.js",
+        "extension/overlay.css",
+        "extension/popup.html",
+        "extension/popup.js",
+        "extension/tests/overlay_math.test.mjs",
+        "README.md"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    },
+    {
+      "id": "task-9-firefox-e2e",
+      "title": "Real Mozilla Firefox WebExtension E2E test",
+      "objective": "Implement Task 9 of docs/implementation-plan.md: create tests/e2e/fixtures/reader.html and tests/e2e/test_firefox_extension.py. Launch real headless /usr/bin/firefox via Selenium webdriver.Firefox, install extension/ as a temporary add-on (driver.install_addon(str(ext_dir), temporary=True)), start an ephemeral local HTTP server serving reader.html + a generated crisp manga page PNG (with 2 distinct white speech bubbles and Japanese text) alongside a live create_server(...) backend running MangaTranslationAgent with deterministic mock provider, verify extension captures the page, translates through the real backend, aligns .mta-bubble-overlay elements within <=6px of expected scaled bounding boxes, hides overlays on Alt+T and restores them on second Alt+T, and saves e2e_translated.png and e2e_original_toggled.png to MANGA_E2E_SCREENSHOT_DIR (or tmp_path). Run full pytest suite including tests/e2e/test_firefox_extension.py.",
+      "depends_on": ["task-8-firefox-ext"],
+      "acceptance_criteria": [
+        "Real headless Firefox loads extension/ as a temporary add-on and translates the manga reader fixture through the live 127.0.0.1 backend.",
+        "Rendered .mta-bubble-overlay elements align within <=6px of scaled bubble bounding boxes.",
+        "Alt+T toggles overlays hidden (showing original Japanese) and back visible cleanly.",
+        "tests/e2e/test_firefox_extension.py passes."
+      ],
+      "owned_paths": [
+        "tests/e2e/fixtures/reader.html",
+        "tests/e2e/test_firefox_extension.py"
+      ],
+      "expected_outputs": [
+        "tests/e2e/fixtures/reader.html",
+        "tests/e2e/test_firefox_extension.py"
+      ],
+      "provider": "agy",
+      "delegation": {
+        "max_children": 1,
+        "max_concurrent_children": 1,
+        "max_depth": 1,
+        "allowed_phases": ["verification", "review"],
+        "provider": "codex",
+        "read_only_only": true,
+        "on_parent_stop": "cancel"
+      }
+    }
+  ]
+}
