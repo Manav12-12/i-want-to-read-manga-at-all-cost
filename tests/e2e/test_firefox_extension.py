@@ -34,7 +34,7 @@ from manga_agent.storage import Storage
 FIXTURE = Path(__file__).with_name("fixtures") / "reader.html"
 EXTENSION = Path(__file__).resolve().parents[2] / "extension"
 PAGE_SIZE = (720, 960)
-NEXT_PAGE_SIZE = (720, 980)
+NEXT_PAGE_SIZE = (720, 960)
 DIALOGUE = (
     (BoundingBox(400, 57, 220, 135), "急いで！", "Hurry!"),
     (BoundingBox(84, 475, 246, 140), "待って！", "Wait for me!"),
@@ -131,6 +131,13 @@ def reader(tmp_path: Path, partial_attempts: int) -> Iterator[tuple[str, Queue[P
     image_root.mkdir()
     next_page = image_root / "manga-page-2.png"
     draw_manga_page(next_page, NEXT_PAGE_SIZE)
+    with Image.open(next_page) as artwork:
+        exif = Image.Exif()
+        exif[274] = 6
+        artwork.transpose(Image.Transpose.ROTATE_90).save(
+            next_page.with_suffix(".jpg"), quality=95, exif=exif,
+        )
+    next_page = next_page.with_suffix(".jpg")
     handler = partial(SimpleHTTPRequestHandler, directory=web_root)
     # The image server serves files without adding CORS headers.
     image_handler = partial(SimpleHTTPRequestHandler, directory=image_root)
@@ -158,7 +165,8 @@ def reader(tmp_path: Path, partial_attempts: int) -> Iterator[tuple[str, Queue[P
             (web_root / "reader.html").write_text(
                 FIXTURE.read_text(encoding="utf-8")
                 .replace("__BACKEND_ORIGIN__", backend_origin)
-                .replace("__IMAGE_ORIGIN__", image_origin),
+                .replace("__IMAGE_ORIGIN__", image_origin)
+                .replace("manga-page-2.png", next_page.name),
                 encoding="utf-8",
             )
             with serve(ThreadingHTTPServer(("127.0.0.1", 0), handler)) as origin:
@@ -212,7 +220,19 @@ def extension_console(firefox: webdriver.Firefox, tmp_path: Path) -> Iterator[No
     manifest_path = addon / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     manifest["background"]["scripts"].insert(0, "observe-background.js")
+    manifest["content_scripts"][0]["js"].insert(0, "force-raw-capture.js")
     manifest_path.write_text(json.dumps(manifest))
+    # Firefox can allow the extension's canvas export even when the page's canvas
+    # is tainted. Exercise the raw capture path explicitly for the rotated JPEG.
+    (addon / "force-raw-capture.js").write_text("""
+        (() => {
+          const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+          CanvasRenderingContext2D.prototype.drawImage = function (image, ...args) {
+            if (image.id === "manga-page-2") throw new DOMException("Tainted canvas", "SecurityError");
+            return drawImage.call(this, image, ...args);
+          };
+        })();
+    """)
     (addon / "observe-background.js").write_text(r"""
         (() => {
           const report = (...args) => dump("MTA_BACKGROUND_ERROR " + args.map(String).join(" ") + "\n");
@@ -416,3 +436,41 @@ def test_real_firefox_retries_incomplete_page(
     assert not recovered.cache_hit
     wait.until(lambda _: overlays() == [english for _, _, english in DIALOGUE])
     assert not badge.is_displayed()
+
+
+@pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
+def test_real_firefox_prefetch_skips_completed_page(
+    firefox: webdriver.Firefox, extension_console: None,
+    reader: tuple[str, Queue[PageTranslationResult]],
+) -> None:
+    url, translated = reader
+    firefox.get(url)
+    assert translated.get(timeout=15).page_index == 0
+    assert translated.get(timeout=15).page_index == 1
+
+    # Replace the visible anchor while keeping its completed descriptor in the chapter.
+    firefox.execute_async_script("""
+        const done = arguments[0];
+        const completed = document.querySelector("#manga-page");
+        const anchor = completed.cloneNode();
+        anchor.id = "new-anchor";
+        const upcoming = [];
+        for (let index = 2; index < 5; index++) {
+            const page = anchor.cloneNode();
+            page.id = "new-page-" + index;
+            page.src += "?page=" + index;
+            upcoming.push(page);
+        }
+        Promise.all([anchor, ...upcoming].map(page => page.decode())).then(() => {
+            completed.before(anchor);
+            completed.style.visibility = "hidden";
+            document.querySelector("#manga-page-2").remove();
+            completed.parentElement.append(...upcoming);
+            done(true);
+        }, error => done(String(error)));
+    """) is True
+    assert translated.get(timeout=8).page_index == 0
+    assert translated.get(timeout=8).page_index == 2
+    assert translated.get(timeout=8).page_index == 3
+    with pytest.raises(Empty):
+        translated.get(timeout=1)

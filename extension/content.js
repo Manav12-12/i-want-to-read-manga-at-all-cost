@@ -1,6 +1,7 @@
 (async () => {
-  const { defaultSettings, deriveSeriesIdFromUrl, isMangaImage, resolveObjectPosition, scaleBubbleToDisplay,
-    selectPrefetchTargets } = await import(browser.runtime.getURL("lib/overlay_math.js"));
+  const { defaultSettings, deriveSeriesIdFromUrl, isMangaImage, isTranslationAvailable,
+    resolveObjectPosition, scaleBubbleToDisplay, selectPrefetchTargets } =
+    await import(browser.runtime.getURL("lib/overlay_math.js"));
 
   const root = document.createElement("div");
   root.id = "mta-overlays";
@@ -16,6 +17,8 @@
   let frame = 0;
   let context;
   let active = 0;
+  let prefetchAnchor;
+  let prefetchRemaining = 0;
   const pages = new Map();
   const resizeObserver = new ResizeObserver(schedule);
   resizeObserver.observe(document.documentElement);
@@ -40,6 +43,11 @@
       if (encoded && encoded.length < 11_900_000) return encoded;
     } catch {
       // A cross-origin image can be displayed but taints the canvas.
+    }
+
+    const url = new URL(src);
+    if (["http:", "https:"].includes(url.protocol) && url.origin !== location.origin) {
+      return request({ type: "mta:capture", src });
     }
 
     try {
@@ -230,8 +238,7 @@
       }
     }
 
-    const available = (page) => !page.result && !page.pending && !page.error;
-    const ready = onScreen.filter((page) => page.retryRequested || available(page));
+    const ready = onScreen.filter((page) => page.retryRequested || isTranslationAvailable(page));
     for (const page of ready.slice(0, Math.max(0, 2 - active))) {
       void translate(page, config);
     }
@@ -243,10 +250,18 @@
         ? `Translation incomplete. Retry failed: ${error}. Toggle Alt+T off and on to retry.`
         : "Translation incomplete. Toggle Alt+T off and on to retry.";
     } else if (error) badge.textContent = `Manga translation unavailable: ${error}`;
-    if (settings.autoPrefetch && active === 0 && onScreen.length && !error) {
-      // Keep the window anchored to the visible page even after prefetch completes.
-      const next = selectPrefetchTargets(candidates, onScreen.at(-1).index).find(available);
-      if (next) void translate(next, config);
+    const anchor = onScreen.at(-1);
+    if (anchor !== prefetchAnchor) {
+      prefetchAnchor = anchor;
+      prefetchRemaining = 2;
+    }
+    if (settings.autoPrefetch && active === 0 && anchor && !error && prefetchRemaining > 0) {
+      // A completed request must not advance the window while the reader stays put.
+      const [next] = selectPrefetchTargets(candidates, anchor.index, prefetchRemaining);
+      if (next) {
+        prefetchRemaining -= 1;
+        void translate(next, config);
+      }
     }
   }
 

@@ -51,3 +51,18 @@ test("hashes the image bytes using SHA-256", async () => {
   assert.equal(await hashImage(new TextEncoder().encode("abc"), webcrypto.subtle),
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 });
+
+test("unavailable pages leave both lookahead slots for upcoming untranslated pages", () => {
+  const manga = { width: 800, height: 1200 };
+  const imgs = [
+    { ...manga, id: "visible" },
+    { ...manga, id: "complete", result: { status: "complete" } },
+    { ...manga, id: "pending", pending: true },
+    { ...manga, id: "incomplete", result: { status: "incomplete" } },
+    { ...manga, id: "error", error: "Translation unavailable" },
+    { ...manga, id: "next" },
+    { ...manga, id: "later" },
+    { ...manga, id: "outside-window" },
+  ];
+  assert.deepEqual(selectPrefetchTargets(imgs, 0).map(({ id }) => id), ["next", "later"]);
+});

@@ -290,3 +290,16 @@ def test_manga_ocr_adapter_preserves_reported_confidence(confidence, escalate):
     candidate = engine.recognize(image, bubble)
     assert candidate.confidence == confidence
     assert candidate.needs_vision_fallback is escalate
+
+
+@pytest.mark.parametrize("text", ["何??#", "何＃＄％＆", "何★※§"])
+def test_high_confidence_ocr_escalates_unicode_and_ascii_junk(text):
+    candidate = classify_ocr_candidate("b1", text, 0.95)
+    assert candidate.needs_vision_fallback and not candidate.is_sfx
+    assert candidate.raw_text == text
+
+
+@pytest.mark.parametrize("text", ["「何！？」", "『うーん…』", "え〜、あ・の。", "何?!"])
+def test_dialogue_punctuation_does_not_trigger_vision(text):
+    candidate = classify_ocr_candidate("b1", text, 0.95)
+    assert not candidate.needs_vision_fallback and not candidate.is_sfx
