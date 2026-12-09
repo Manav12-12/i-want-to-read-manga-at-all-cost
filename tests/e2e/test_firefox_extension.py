@@ -8,15 +8,18 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from queue import Empty, Queue
+from shutil import copytree
 from threading import Thread
 from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 from selenium import webdriver
 from selenium.webdriver import ActionChains, Keys
 from selenium.webdriver.common.by import By
+from selenium.webdriver.firefox.service import Service
 from selenium.webdriver.remote.webelement import WebElement
+from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 from manga_agent.agent import AgentConfig, MangaTranslationAgent
@@ -99,13 +102,21 @@ def serve(server: ThreadingHTTPServer) -> Iterator[str]:
 
 
 @pytest.fixture
-def reader(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[tuple[str, Queue[PageTranslationResult]]]:
+def partial_attempts() -> int:
+    return 0
+
+
+@pytest.fixture
+def reader(tmp_path: Path, partial_attempts: int) -> Iterator[tuple[str, Queue[PageTranslationResult]]]:
     translations = [
         {"bubble_id": f"b{index}", "text": english}
         for index, (_, _, english) in enumerate(DIALOGUE, 1)
     ]
-    incomplete_first = getattr(request, "param", False)
-    scripted = [LLMResponse(json.dumps({"translations": translations[:1]}))] if incomplete_first else []
+    scripted = []
+    if partial_attempts:
+        scripted.append(LLMResponse(json.dumps({"translations": translations[:1]})))
+        scripted.append(LLMResponse(json.dumps({"translations": translations})))  # Prefetch.
+        scripted.extend(LLMResponse("{}") for _ in range(partial_attempts - 1))
     provider = MockLLMProvider(
         scripted, default_response=LLMResponse(json.dumps({"translations": translations})),
     )
@@ -126,15 +137,19 @@ def reader(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[tuple[str
 
     translated: Queue[PageTranslationResult] = Queue()
 
-    class RecordingStorage(Storage):
-        def put_cached_translation(self, result: PageTranslationResult) -> None:
-            super().put_cached_translation(result)
+    class RecordingAgent(MangaTranslationAgent):
+        def translate_page(
+            self, image_bytes: bytes, series_id: str, page_index: int = 0,
+            force_refresh: bool = False,
+        ) -> PageTranslationResult:
+            result = super().translate_page(image_bytes, series_id, page_index, force_refresh)
             translated.put(result)
+            return result
 
-    with RecordingStorage(tmp_path / "state.sqlite3") as storage:
-        agent = MangaTranslationAgent(
+    with Storage(tmp_path / "state.sqlite3") as storage:
+        agent = RecordingAgent(
             provider, storage, ConnectedComponentDetector(), ocr, JMdictLookup(),
-            config=AgentConfig(max_steps=1) if incomplete_first else None,
+            config=AgentConfig(max_steps=1) if partial_attempts else None,
         )
         with (
             serve(create_server(agent, port=0)) as backend_origin,
@@ -154,7 +169,7 @@ def reader(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[tuple[str
 
 
 @pytest.fixture
-def firefox(monkeypatch: pytest.MonkeyPatch) -> Iterator[webdriver.Firefox]:
+def firefox(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[webdriver.Firefox]:
     # Selenium Manager must resolve an installed or cached driver offline.
     monkeypatch.setenv("SE_OFFLINE", "true")
     monkeypatch.setenv("SE_AVOID_STATS", "true")
@@ -171,16 +186,15 @@ def firefox(monkeypatch: pytest.MonkeyPatch) -> Iterator[webdriver.Firefox]:
     options.set_preference("network.proxy.ssl", "127.0.0.1")
     options.set_preference("network.proxy.ssl_port", 1)
     options.set_preference("network.proxy.no_proxies_on", "127.0.0.1")
-    with webdriver.Firefox(options=options) as driver:
+    options.set_preference("browser.dom.window.dump.enabled", True)
+    service = Service(log_output=str(tmp_path / "firefox.log"))
+    with webdriver.Firefox(options=options, service=service) as driver:
         driver.set_window_size(1000, 830)
         yield driver
 
 
-# Task 9 specifies the temporary add-on API, which newer Selenium deprecates.
-@pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
-def test_real_firefox_loads_extension_translates_aligns_and_toggles(
-    firefox: webdriver.Firefox, reader: tuple[str, Queue[PageTranslationResult]], tmp_path: Path,
-) -> None:
+@pytest.fixture
+def extension_console(firefox: webdriver.Firefox, tmp_path: Path) -> Iterator[None]:
     console_errors: list[str] = []
 
     def record_console_error(entry) -> None:
@@ -189,13 +203,45 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
 
     firefox.script.add_console_message_handler(record_console_error)
     firefox.script.add_javascript_error_handler(lambda entry: console_errors.append(entry.text))
-    assert firefox.install_addon(str(EXTENSION), temporary=True) == "manga-translator-agent@local"
+
+    # Firefox 161 / Selenium 4.54 BiDi delivered none of the background console.error,
+    # uncaught exception, or unhandled rejection probes from the hidden event page.
+    # Observe the event page before background.js runs and forward errors to geckodriver.
+    addon = tmp_path / "observed-extension"
+    copytree(EXTENSION, addon)
+    manifest_path = addon / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["background"]["scripts"].insert(0, "observe-background.js")
+    manifest_path.write_text(json.dumps(manifest))
+    (addon / "observe-background.js").write_text(r"""
+        (() => {
+          const report = (...args) => dump("MTA_BACKGROUND_ERROR " + args.map(String).join(" ") + "\n");
+          window.addEventListener("error", (event) => report(event.message));
+          window.addEventListener("unhandledrejection", (event) => report(event.reason));
+          const original = console.error.bind(console);
+          console.error = (...args) => { report(...args); original(...args); };
+          dump("MTA_BACKGROUND_READY\n");
+        })();
+    """)
+    # Task 9 specifies the temporary add-on API, which newer Selenium deprecates.
+    assert firefox.install_addon(str(addon), temporary=True) == "manga-translator-agent@local"
+    yield
+    log = (tmp_path / "firefox.log").read_text(errors="replace")
+    assert "MTA_BACKGROUND_READY" in log, log
+    console_errors.extend(line for line in log.splitlines() if "MTA_BACKGROUND_ERROR" in line)
+    assert not console_errors, "\n".join(console_errors)
+
+
+@pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
+def test_real_firefox_loads_extension_translates_aligns_and_toggles(
+    firefox: webdriver.Firefox, extension_console: None,
+    reader: tuple[str, Queue[PageTranslationResult]], tmp_path: Path,
+) -> None:
     url, translated = reader
     firefox.get(url)
     wait = WebDriverWait(firefox, 15)
 
     def translated_overlays(driver: webdriver.Firefox) -> list[WebElement] | bool:
-        assert not console_errors, "\n".join(console_errors)
         for badge in driver.find_elements(*ERROR_BADGE):
             assert not badge.is_displayed(), badge.text
         overlays = [overlay for overlay in driver.find_elements(*OVERLAY) if overlay.is_displayed()]
@@ -290,24 +336,24 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
     firefox.execute_script("arguments[0].scrollIntoView({block: 'start'})", next_image)
     next_overlays = wait.until(translated_overlays, "Expected overlays on the cross-origin page")
     check_alignment(next_image, next_overlays, "_cross_origin")
-    assert not console_errors, "\n".join(console_errors)
 
 
-@pytest.mark.parametrize("reader", [True], indirect=True)
+@pytest.mark.parametrize("partial_attempts", [1, 2])
 @pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
 def test_real_firefox_retries_incomplete_page(
-    firefox: webdriver.Firefox, reader: tuple[str, Queue[PageTranslationResult]],
+    firefox: webdriver.Firefox, extension_console: None,
+    reader: tuple[str, Queue[PageTranslationResult]], partial_attempts: int,
 ) -> None:
-    firefox.install_addon(str(EXTENSION), temporary=True)
     url, translated = reader
     firefox.get(url)
     wait = WebDriverWait(firefox, 10)
 
     def overlays() -> list[str]:
-        return [
-            " ".join(element.text.split())
-            for element in firefox.find_elements(*OVERLAY) if element.is_displayed()
-        ]
+        return firefox.execute_script(r"""
+            return Array.from(document.querySelectorAll(".mta-bubble-overlay"))
+                .filter(element => element.getClientRects().length)
+                .map(element => element.textContent.trim().replace(/\s+/g, " "));
+        """)
 
     first = translated.get(timeout=10)
     assert first.page_index == 0 and first.trace.stop_reason == "max_steps"
@@ -328,10 +374,45 @@ def test_real_firefox_retries_incomplete_page(
     def toggle() -> None:
         ActionChains(firefox).key_down(Keys.ALT).send_keys("t").key_up(Keys.ALT).perform()
 
+    image = firefox.find_element(By.ID, "manga-page")
+
+    def original_bubble_pixels() -> Image.Image:
+        # Sample the second bubble using the fixture's contained artwork and offsets.
+        left, top, width, height, dpr = firefox.execute_script("""
+            const {left, top, width, height} = arguments[0].getBoundingClientRect();
+            return [left, top, width, height, devicePixelRatio];
+        """, image)
+        scale = min(width / PAGE_SIZE[0], height / PAGE_SIZE[1])
+        artwork_x = left + width - PAGE_SIZE[0] * scale - 10
+        artwork_y = top + height - PAGE_SIZE[1] * scale - 20
+        box = DIALOGUE[1][0]
+        with Image.open(BytesIO(firefox.get_screenshot_as_png())) as viewport:
+            return viewport.convert("RGB").crop(tuple(round(edge * dpr) for edge in (
+                artwork_x + box.x * scale, artwork_y + box.y * scale,
+                artwork_x + box.right * scale, artwork_y + box.bottom * scale,
+            )))
+
+    first_overlay = firefox.find_element(*OVERLAY)
+    partial_pixels = original_bubble_pixels()
     toggle()
     wait.until(lambda _: not overlays() and not badge.is_displayed())
+    original_pixels = original_bubble_pixels()
+    darkest, lightest = original_pixels.convert("L").getextrema()
+    assert darkest < 128 and lightest == 255
+    assert ImageChops.difference(partial_pixels, original_pixels).getbbox() is None
     toggle()
     recovered = translated.get(timeout=10)
+    if partial_attempts == 2:
+        assert not recovered.is_reusable() and not recovered.cache_hit
+        wait.until(EC.staleness_of(first_overlay))
+        wait.until(lambda _: "Toggle Alt+T" in badge.text)
+        assert overlays() == [DIALOGUE[0][2]]
+        with pytest.raises(Empty):
+            translated.get(timeout=1)
+        toggle()
+        toggle()
+        recovered = translated.get(timeout=10)
     assert recovered.page_hash == first.page_hash and recovered.is_reusable()
+    assert not recovered.cache_hit
     wait.until(lambda _: overlays() == [english for _, _, english in DIALOGUE])
     assert not badge.is_displayed()

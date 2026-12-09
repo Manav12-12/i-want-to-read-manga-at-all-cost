@@ -104,11 +104,20 @@
       result.bubbles.some((bubble) => !isVerified(bubble));
   }
 
+  function verifiedOverlays(page, result) {
+    const previous = isIncomplete(result) && page.result && page.result.page_hash === result.page_hash
+      ? page.bubbles : [];
+    const bubbles = new Map(previous.map((bubble) => [bubble.bubble_id, bubble]));
+    for (const bubble of result.bubbles) {
+      if (isVerified(bubble)) bubbles.set(bubble.bubble_id, bubble);
+    }
+    return [...bubbles.values()];
+  }
+
   function render(page, rect, style) {
     if (!page.layer) {
       page.layer = document.createElement("div");
       page.layer.className = "mta-page";
-      page.bubbles = page.result.bubbles.filter(isVerified);
       for (const bubble of page.bubbles) {
         const overlay = document.createElement("div");
         overlay.className = "mta-bubble-overlay";
@@ -143,6 +152,7 @@
   async function translate(page, config) {
     page.retryRequested = false;
     page.pending = true;
+    delete page.error;
     active += 1;
     try {
       const image_base64 = await capture(page.image, page.src);
@@ -152,6 +162,7 @@
         backendUrl: config.backendUrl,
         payload: { image_base64, series_id: config.seriesId, page_index: page.index },
       });
+      page.bubbles = verifiedOverlays(page, result);
       page.result = result;
       page.layer?.remove();
       page.layer = undefined;
