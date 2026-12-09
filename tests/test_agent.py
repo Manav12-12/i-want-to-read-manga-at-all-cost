@@ -83,6 +83,20 @@ def test_agent_escalates_ocr_and_repairs_overflow_via_tools(make_agent, page, oc
     assert bubble.layout.fits and bubble.used_vision_fallback
 
 
+@pytest.mark.parametrize("sfx", ["バン！", "ドン！", "ガシャン！"])
+def test_agent_inspects_high_confidence_bundled_sfx(make_agent, page, sfx):
+    provider = MockLLMProvider([
+        translation("Bang!"),
+        tool("inspect_panel_crop", {"bubble_id": "b1"}),
+        translation("Bang!"),
+    ])
+    result = make_agent(provider, (sfx, 0.98)).translate_page(page, "series")
+    assert result.trace.escalated_bubbles == ["b1"]
+    assert [call.tool_name for call in result.trace.tool_calls] == ["inspect_panel_crop"]
+    assert result.trace.stop_reason == "completed"
+    assert result.bubbles[0].used_vision_fallback
+
+
 def test_agent_recovers_from_malformed_json(make_agent, page):
     provider = MockLLMProvider([
         LLMResponse("invalid translation JSON"),

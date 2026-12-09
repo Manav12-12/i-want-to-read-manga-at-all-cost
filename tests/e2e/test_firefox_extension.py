@@ -357,6 +357,21 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
     next_overlays = wait.until(translated_overlays, "Expected overlays on the cross-origin page")
     check_alignment(next_image, next_overlays, "_cross_origin")
 
+    firefox.execute_script("""
+        Object.assign(arguments[0].style, {
+            width: "740px", height: "990px", border: "4px solid #333",
+            padding: "6px 8px", objectFit: "none", objectPosition: "12px 18px",
+            transform: "scale(0.5)", transformOrigin: "top left",
+        });
+        window.scrollTo(0, 0);
+    """, image)
+    wait.until(lambda _: firefox.execute_script("""
+        const layer = arguments[0].parentElement;
+        return !layer.hidden && layer.getBoundingClientRect().width === 370;
+    """, overlays[0]))
+    assert overlays[0].rect["width"] == pytest.approx(first.bubbles[0].bbox.width / 2)
+    check_alignment(image, overlays, "_scaled_none")
+
 
 @pytest.mark.parametrize("partial_attempts", [1, 2])
 @pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
