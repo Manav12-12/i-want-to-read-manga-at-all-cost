@@ -60,6 +60,7 @@ def test_server_health_translate_cache_and_payload_guards(backend):
     assert first.status_code == 200
     assert first.json()["bubbles"][0]["translated_en"] == "Run!"
     assert first.json()["cache_hit"] is False
+    assert first.json()["status"] == "complete"
 
     cached = client.post("/translate", json={**payload, "page_index": 2})
     assert cached.status_code == 200
@@ -76,6 +77,27 @@ def test_server_health_translate_cache_and_payload_guards(backend):
     oversized = client.post("/translate", content=b"x" * 1025)
     assert oversized.status_code == 413
     assert "error" in oversized.json()
+
+
+def test_incomplete_translation_can_be_retried(backend, monkeypatch):
+    client, payload, provider = backend
+    complete = provider.complete
+    monkeypatch.setattr(provider, "complete", lambda *args, **kwargs: LLMResponse("{}"))
+
+    first = client.post("/translate", json=payload)
+    assert first.status_code == 200
+    partial = first.json()
+    assert partial["status"] == "incomplete"
+    assert partial["trace"]["stop_reason"] == "max_steps"
+    assert partial["bubbles"][0]["source_jp"] == "走れ！"
+    assert partial["bubbles"][0]["translated_en"] == ""
+
+    monkeypatch.setattr(provider, "complete", complete)
+    retry = client.post("/translate", json=payload)
+    assert retry.status_code == 200
+    assert retry.json()["status"] == "complete"
+    assert retry.json()["cache_hit"] is False
+    assert retry.json()["bubbles"][0]["translated_en"] == "Run!"
 
 
 def test_concurrent_duplicates_share_translation(backend, monkeypatch):

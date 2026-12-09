@@ -7,7 +7,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 from threading import Thread
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -19,7 +19,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support.ui import WebDriverWait
 
-from manga_agent.agent import MangaTranslationAgent
+from manga_agent.agent import AgentConfig, MangaTranslationAgent
 from manga_agent.detector import ConnectedComponentDetector
 from manga_agent.dictionary import JMdictLookup
 from manga_agent.models import BoundingBox, PageTranslationResult
@@ -99,12 +99,16 @@ def serve(server: ThreadingHTTPServer) -> Iterator[str]:
 
 
 @pytest.fixture
-def reader(tmp_path: Path) -> Iterator[tuple[str, Queue[PageTranslationResult]]]:
+def reader(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[tuple[str, Queue[PageTranslationResult]]]:
     translations = [
         {"bubble_id": f"b{index}", "text": english}
         for index, (_, _, english) in enumerate(DIALOGUE, 1)
     ]
-    provider = MockLLMProvider(default_response=LLMResponse(json.dumps({"translations": translations})))
+    incomplete_first = getattr(request, "param", False)
+    scripted = [LLMResponse(json.dumps({"translations": translations[:1]}))] if incomplete_first else []
+    provider = MockLLMProvider(
+        scripted, default_response=LLMResponse(json.dumps({"translations": translations})),
+    )
     ocr = MockOcrEngine({
         f"b{index}": (japanese, 0.99)
         for index, (_, japanese, _) in enumerate(DIALOGUE, 1)
@@ -130,6 +134,7 @@ def reader(tmp_path: Path) -> Iterator[tuple[str, Queue[PageTranslationResult]]]
     with RecordingStorage(tmp_path / "state.sqlite3") as storage:
         agent = MangaTranslationAgent(
             provider, storage, ConnectedComponentDetector(), ocr, JMdictLookup(),
+            config=AgentConfig(max_steps=1) if incomplete_first else None,
         )
         with (
             serve(create_server(agent, port=0)) as backend_origin,
@@ -286,3 +291,47 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
     next_overlays = wait.until(translated_overlays, "Expected overlays on the cross-origin page")
     check_alignment(next_image, next_overlays, "_cross_origin")
     assert not console_errors, "\n".join(console_errors)
+
+
+@pytest.mark.parametrize("reader", [True], indirect=True)
+@pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
+def test_real_firefox_retries_incomplete_page(
+    firefox: webdriver.Firefox, reader: tuple[str, Queue[PageTranslationResult]],
+) -> None:
+    firefox.install_addon(str(EXTENSION), temporary=True)
+    url, translated = reader
+    firefox.get(url)
+    wait = WebDriverWait(firefox, 10)
+
+    def overlays() -> list[str]:
+        return [
+            " ".join(element.text.split())
+            for element in firefox.find_elements(*OVERLAY) if element.is_displayed()
+        ]
+
+    first = translated.get(timeout=10)
+    assert first.page_index == 0 and first.trace.stop_reason == "max_steps"
+    assert first.bubbles[1].source_jp == DIALOGUE[1][1]
+    assert first.bubbles[1].translated_en == ""
+    wait.until(lambda _: overlays() == [DIALOGUE[0][2]])
+    badge = firefox.find_element(*ERROR_BADGE)
+    wait.until(lambda _: badge.is_displayed() and "Alt+T" in badge.text)
+    assert "incomplete" in badge.text.lower()
+
+    # Prefetch may complete independently while the visible page awaits the reader.
+    assert translated.get(timeout=10).page_index == 1
+    firefox.set_window_size(850, 830)
+    with pytest.raises(Empty):
+        translated.get(timeout=1)
+    assert overlays() == [DIALOGUE[0][2]]
+
+    def toggle() -> None:
+        ActionChains(firefox).key_down(Keys.ALT).send_keys("t").key_up(Keys.ALT).perform()
+
+    toggle()
+    wait.until(lambda _: not overlays() and not badge.is_displayed())
+    toggle()
+    recovered = translated.get(timeout=10)
+    assert recovered.page_hash == first.page_hash and recovered.is_reusable()
+    wait.until(lambda _: overlays() == [english for _, _, english in DIALOGUE])
+    assert not badge.is_displayed()

@@ -21,7 +21,7 @@
   resizeObserver.observe(document.documentElement);
 
   function schedule() {
-    if (!frame) frame = requestAnimationFrame(scan);
+    if (!frame) frame = requestAnimationFrame(() => scan());
   }
 
   async function request(message) {
@@ -92,11 +92,23 @@
     return { left: box.left + x, top: box.top + y, width, height };
   }
 
+  function isVerified(bubble) {
+    return Boolean(bubble.translated_en?.trim()) && bubble.layout?.fits !== false;
+  }
+
+  function isIncomplete(result) {
+    if (!result) return false;
+    // Older backends expose the termination reason and fit results without a status.
+    return result.status === "incomplete" ||
+      (result.trace?.stop_reason && result.trace.stop_reason !== "completed") ||
+      result.bubbles.some((bubble) => !isVerified(bubble));
+  }
+
   function render(page, rect, style) {
     if (!page.layer) {
       page.layer = document.createElement("div");
       page.layer.className = "mta-page";
-      page.bubbles = page.result.bubbles.filter((bubble) => bubble.translated_en?.trim());
+      page.bubbles = page.result.bubbles.filter(isVerified);
       for (const bubble of page.bubbles) {
         const overlay = document.createElement("div");
         overlay.className = "mta-bubble-overlay";
@@ -129,16 +141,20 @@
   }
 
   async function translate(page, config) {
+    page.retryRequested = false;
     page.pending = true;
     active += 1;
     try {
       const image_base64 = await capture(page.image, page.src);
       if (pages.get(page.image) !== page || page.src !== page.image.currentSrc) return;
-      page.result = await request({
+      const result = await request({
         type: "mta:translate",
         backendUrl: config.backendUrl,
         payload: { image_base64, series_id: config.seriesId, page_index: page.index },
       });
+      page.result = result;
+      page.layer?.remove();
+      page.layer = undefined;
     } catch (error) {
       page.error = error.message;
     } finally {
@@ -148,7 +164,8 @@
     }
   }
 
-  function scan() {
+  function scan(retryIncomplete = false) {
+    if (frame) cancelAnimationFrame(frame);
     frame = 0;
     const config = {
       backendUrl: document.documentElement.dataset.mtaBackend || settings.backendUrl,
@@ -195,13 +212,26 @@
     }
 
     const error = onScreen.find((page) => page.error)?.error;
-    badge.hidden = !error;
-    if (error) badge.textContent = `Manga translation unavailable: ${error}`;
+    const incomplete = onScreen.filter((page) => isIncomplete(page.result));
+    if (retryIncomplete) {
+      for (const page of incomplete) {
+        if (!page.pending) page.retryRequested = true;
+      }
+    }
 
     const available = (page) => !page.result && !page.pending && !page.error;
-    for (const page of onScreen.filter(available).slice(0, Math.max(0, 2 - active))) {
+    const ready = onScreen.filter((page) => page.retryRequested || available(page));
+    for (const page of ready.slice(0, Math.max(0, 2 - active))) {
       void translate(page, config);
     }
+    const retrying = incomplete.some((page) => page.pending || page.retryRequested);
+    badge.hidden = !error && !incomplete.length;
+    if (retrying) badge.textContent = "Retrying manga translation…";
+    else if (incomplete.length) {
+      badge.textContent = error
+        ? `Translation incomplete. Retry failed: ${error}. Toggle Alt+T off and on to retry.`
+        : "Translation incomplete. Toggle Alt+T off and on to retry.";
+    } else if (error) badge.textContent = `Manga translation unavailable: ${error}`;
     if (settings.autoPrefetch && active === 0 && onScreen.length && !error) {
       // Keep the window anchored to the visible page even after prefetch completes.
       const next = selectPrefetchTargets(candidates, onScreen.at(-1).index).find(available);
@@ -226,7 +256,7 @@
     enabled = !enabled;
     if (enabled) {
       for (const page of pages.values()) delete page.error;
-      scan();
+      scan(true);
     }
     root.hidden = !enabled;
   }, true);

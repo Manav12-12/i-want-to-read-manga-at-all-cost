@@ -143,7 +143,7 @@ def create_server(
                 except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
                     raise _RequestError(400, "Invalid image") from exc
                 result = agent.translate_page(image_bytes, series_id, page_index, force_refresh)
-                return result.to_dict()
+                return {**result.to_dict(), "status": "complete" if result.is_reusable() else "incomplete"}
 
         def _glossary(self, series_id: str, query: str) -> dict[str, Any]:
             if self.command == "GET":
