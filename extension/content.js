@@ -1,5 +1,5 @@
 (async () => {
-  const { defaultSettings, deriveSeriesIdFromUrl, isMangaImage, scaleBubbleToDisplay,
+  const { defaultSettings, deriveSeriesIdFromUrl, isMangaImage, resolveObjectPosition, scaleBubbleToDisplay,
     selectPrefetchTargets } = await import(browser.runtime.getURL("lib/overlay_math.js"));
 
   const root = document.createElement("div");
@@ -77,7 +77,6 @@
   }
 
   function positionArtwork(image, box, style) {
-    if (style.objectFit === "fill") return box;
     const ratioX = box.width / image.naturalWidth;
     const ratioY = box.height / image.naturalHeight;
     const scales = {
@@ -86,16 +85,11 @@
       none: 1,
       "scale-down": Math.min(1, ratioX, ratioY),
     };
-    const width = image.naturalWidth * scales[style.objectFit];
-    const height = image.naturalHeight * scales[style.objectFit];
-    const [x, y] = style.objectPosition.split(" ");
-    const offset = (value, space) => {
-      if (value?.endsWith("%")) return space * parseFloat(value) / 100;
-      if (value?.endsWith("px")) return parseFloat(value);
-      return space / 2;
-    };
-    return { left: box.left + offset(x, box.width - width),
-      top: box.top + offset(y, box.height - height), width, height };
+    const scale = scales[style.objectFit];
+    const width = scale === undefined ? box.width : image.naturalWidth * scale;
+    const height = scale === undefined ? box.height : image.naturalHeight * scale;
+    const { x, y } = resolveObjectPosition(style.objectPosition, box.width - width, box.height - height);
+    return { left: box.left + x, top: box.top + y, width, height };
   }
 
   function render(page, rect, style) {

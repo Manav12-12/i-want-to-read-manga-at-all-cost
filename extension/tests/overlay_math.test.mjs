@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 // Load the browser ES module without requiring Node's .js module autodetection.
 const source = await readFile(new URL("../lib/overlay_math.js", import.meta.url), "utf8");
 const {
-  scaleBubbleToDisplay, selectPrefetchTargets, deriveSeriesIdFromUrl, hashImage,
+  resolveObjectPosition, scaleBubbleToDisplay, selectPrefetchTargets, deriveSeriesIdFromUrl, hashImage,
 } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 
 test("maps natural coordinates to responsive viewport size", () => {
@@ -17,6 +17,17 @@ test("maps natural coordinates to responsive viewport size", () => {
   assert.deepEqual(scaleBubbleToDisplay(bbox, 1000, 1500, 500, 375), {
     left: 50, top: 50, width: 100, height: 75, fontScale: 0.25,
   });
+});
+
+test("resolves Firefox edge offsets against signed free space", () => {
+  const position = "calc(100% - 10px) calc(100% - 20px)";
+  assert.deepEqual(resolveObjectPosition(position, 60, 0), { x: 50, y: -20 });
+  assert.deepEqual(resolveObjectPosition(position, -60, -40), { x: -70, y: -60 });
+});
+
+test("resolves mixed, percentage, and pixel positions", () => {
+  assert.deepEqual(resolveObjectPosition("calc(25% + 2.5px) -5px", 30, 40), { x: 10, y: -5 });
+  assert.deepEqual(resolveObjectPosition("50% 75%", 30, -40), { x: 15, y: -30 });
 });
 
 test("prefetches upcoming untranslated manga pages and skips icons", () => {
