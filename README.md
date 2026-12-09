@@ -4,20 +4,18 @@ A Firefox extension displays English translations over Japanese manga bubbles us
 
 ## Run the backend
 
-With Python 3.11 or newer, create a virtual environment and install the package.
+With Python 3.11 or newer and `uv`, sync the locked environment and start the backend.
 
 ```sh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-MANGA_AGENT_PROVIDER=mock manga-agent serve
+uv sync --locked
+MANGA_AGENT_PROVIDER=mock uv run --locked manga-agent serve
 ```
 
 The mock provider and OCR let you exercise the workflow without API keys or external requests.
 The server listens on `127.0.0.1:8787` and stores translations, glossary entries, and page history in `~/.manga-agent/state.sqlite3`.
 Use `--port` and `--db` on `manga-agent serve` to change those defaults.
 
-For real translation, install the optional OCR dependencies with `pip install -e '.[local-ocr]'` and set the provider before starting the server.
+For real translation, install the optional OCR dependencies with `uv sync --locked --extra local-ocr` and set the provider before starting the server.
 
 | `MANGA_AGENT_PROVIDER` | Provider settings |
 | --- | --- |
@@ -51,6 +49,6 @@ Firefox positions the returned text using the original bubble coordinates and up
 ## Tests
 
 ```sh
-PYTHONPATH=src python -m pytest -q
+uv run --locked pytest -q
 node --test extension/tests/overlay_math.test.mjs
 ```

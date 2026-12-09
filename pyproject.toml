@@ -21,6 +21,12 @@ dev = [
     "selenium>=4.0",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "selenium>=4.0",
+]
+
 [project.scripts]
 manga-agent = "manga_agent.cli:main"
 

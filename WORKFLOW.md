@@ -16,12 +16,12 @@ knowledge:
   max_chars: 28000
 task_checks:
   - id: unit-tests
-    command: ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-m", "pytest", "-q", "--ignore=tests/e2e"]
+    command: ["uv", "run", "--locked", "pytest", "-q", "--ignore=tests/e2e"]
     timeout_seconds: 120
     category: unit
 integration_checks:
   - id: full-pytest-suite
-    command: ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-m", "pytest", "-q"]
+    command: ["uv", "run", "--locked", "pytest", "-q"]
     timeout_seconds: 240
     category: unit
   - id: extension-node-tests

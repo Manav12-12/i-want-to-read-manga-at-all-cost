@@ -14,8 +14,7 @@
       "mandatory": true,
       "review_required": true,
       "execution": {
-        "command": ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-m", "pytest", "-q", "--ignore=tests/e2e"],
-        "env": {"PYTHONPATH": "src"},
+        "command": ["uv", "run", "--locked", "pytest", "-q", "--ignore=tests/e2e"],
         "timeout_seconds": 180
       }
     },
@@ -43,7 +42,7 @@
       "mandatory": true,
       "review_required": true,
       "execution": {
-        "command": ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-c", "import json; m=json.load(open('extension/manifest.json')); assert m['manifest_version']==3; assert m['browser_specific_settings']['gecko']['id']"],
+        "command": ["uv", "run", "--locked", "python", "-c", "import json; m=json.load(open('extension/manifest.json')); assert m['manifest_version']==3; assert m['browser_specific_settings']['gecko']['id']"],
         "timeout_seconds": 30
       }
     },
@@ -57,8 +56,7 @@
       "mandatory": true,
       "review_required": true,
       "execution": {
-        "command": ["/home/sugoi/Projects/manga-translator-agent/.venv/bin/python", "-m", "pytest", "tests/e2e/test_firefox_extension.py", "-v"],
-        "env": {"PYTHONPATH": "src"},
+        "command": ["uv", "run", "--locked", "pytest", "tests/e2e/test_firefox_extension.py", "-v"],
         "timeout_seconds": 180
       }
     },
