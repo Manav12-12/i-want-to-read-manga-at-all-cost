@@ -45,6 +45,22 @@ export function resolveObjectPosition(position, freeWidth, freeHeight) {
   return { x: positionOffset(x, freeWidth), y: positionOffset(y, freeHeight) };
 }
 
+export function positionArtwork(contentWidth, contentHeight, naturalWidth, naturalHeight, fit, position) {
+  const ratioX = contentWidth / naturalWidth;
+  const ratioY = contentHeight / naturalHeight;
+  const scales = {
+    contain: Math.min(ratioX, ratioY),
+    cover: Math.max(ratioX, ratioY),
+    none: 1,
+    "scale-down": Math.min(1, ratioX, ratioY),
+  };
+  const scale = scales[fit];
+  const width = scale === undefined ? contentWidth : naturalWidth * scale;
+  const height = scale === undefined ? contentHeight : naturalHeight * scale;
+  const { x, y } = resolveObjectPosition(position, contentWidth - width, contentHeight - height);
+  return { x, y, width, height };
+}
+
 export function isMangaImage({ width, height }) {
   return width >= 240 && height >= 240;
 }

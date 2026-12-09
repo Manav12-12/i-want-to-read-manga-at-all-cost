@@ -1,8 +1,10 @@
 """OCR adapters and escalation for uncertain text."""
 
+import json
 import re
-from dataclasses import replace
 from collections.abc import Callable, Mapping
+from dataclasses import replace
+from importlib.resources import files
 from typing import Protocol, runtime_checkable
 from unicodedata import category, normalize
 
@@ -15,6 +17,25 @@ _KATAKANA = re.compile(r"[ァ-ヺー]+")
 _ELONGATED_SFX = re.compile(r"(?:ドカ|ドゴ|ズド|バ|ガ|ゴ)ー+ン")
 _DIALOGUE_PUNCTUATION = frozenset("。、「」『』・…ー〜~.,!?()〈〉《》【】“”‘’\"'")
 Model = Callable[[Image.Image], str | tuple[str, float]]
+
+
+def _sfx_core(text: str) -> str:
+    return text.strip("!?。…、.,「」『』() ")
+
+
+def _load_bundled_sfx() -> frozenset[str]:
+    resource = files("manga_agent").joinpath("data", "jmdict_core.json")
+    entries = json.loads(resource.read_text(encoding="utf-8"))
+    return frozenset(
+        _sfx_core(normalize("NFKC", term))
+        for entry in entries
+        if "SFX" in entry.get("notes", "")
+        for term in (entry["kanji"], entry["reading"], *entry.get("aliases", []))
+        if term
+    )
+
+
+_BUNDLED_SFX = _load_bundled_sfx()
 
 
 def classify_ocr_candidate(
@@ -32,7 +53,7 @@ def classify_ocr_candidate(
     if symbols:
         symbols += normalized.count("!") + normalized.count("?")
     core = text.rstrip("！？!?。…")
-    is_sfx = bool(
+    is_sfx = _sfx_core(normalized) in _BUNDLED_SFX or bool(
         _KATAKANA.fullmatch(core)
         and (
             core.endswith("ッ")

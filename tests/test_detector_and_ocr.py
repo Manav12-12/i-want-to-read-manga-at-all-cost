@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from importlib.resources import files
+
 from PIL import Image, ImageDraw
 import pytest
 
@@ -16,6 +19,21 @@ from manga_agent.ocr import (
     OcrEngine,
     classify_ocr_candidate,
 )
+
+
+def test_classifies_all_bundled_sfx_forms_at_high_confidence():
+    entries = json.loads(files("manga_agent").joinpath("data", "jmdict_core.json").read_text(
+        encoding="utf-8",
+    ))
+    for entry in entries:
+        if "SFX" in entry.get("notes", ""):
+            for term in (entry["kanji"], entry["reading"], *entry.get("aliases", [])):
+                if term:
+                    candidate = classify_ocr_candidate("b1", f"{term}！", 0.98)
+                    assert candidate.is_sfx and candidate.needs_vision_fallback, term
+
+    dialogue = classify_ocr_candidate("b1", "コーヒー！", 0.98)
+    assert not dialogue.is_sfx and not dialogue.needs_vision_fallback
 
 
 def _make_manga_page_with_bubbles() -> tuple[Image.Image, list[BoundingBox]]:

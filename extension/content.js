@@ -1,6 +1,6 @@
 (async () => {
   const { defaultSettings, deriveSeriesIdFromUrl, isMangaImage, isTranslationAvailable,
-    resolveObjectPosition, scaleBubbleToDisplay, selectPrefetchTargets } =
+    positionArtwork, scaleBubbleToDisplay, selectPrefetchTargets } =
     await import(browser.runtime.getURL("lib/overlay_math.js"));
 
   const root = document.createElement("div");
@@ -74,30 +74,16 @@
     for (const [key, value] of Object.entries(values)) element.style[key] = `${value}px`;
   }
 
-  function imageContentRect(image, rect, style) {
+  function imageContentBox(width, height, style) {
     const inset = (edge) => parseFloat(style[`border${edge}Width`]) + parseFloat(style[`padding${edge}`]);
-    const xScale = rect.width / image.offsetWidth;
-    const yScale = rect.height / image.offsetHeight;
-    const width = rect.width - (inset("Left") + inset("Right")) * xScale;
-    const height = rect.height - (inset("Top") + inset("Bottom")) * yScale;
-    return { left: rect.left + inset("Left") * xScale,
-      top: rect.top + inset("Top") * yScale, width, height };
-  }
-
-  function positionArtwork(image, box, style) {
-    const ratioX = box.width / image.naturalWidth;
-    const ratioY = box.height / image.naturalHeight;
-    const scales = {
-      contain: Math.min(ratioX, ratioY),
-      cover: Math.max(ratioX, ratioY),
-      none: 1,
-      "scale-down": Math.min(1, ratioX, ratioY),
+    const left = inset("Left");
+    const top = inset("Top");
+    return {
+      left,
+      top,
+      width: Math.max(0, width - left - inset("Right")),
+      height: Math.max(0, height - top - inset("Bottom")),
     };
-    const scale = scales[style.objectFit];
-    const width = scale === undefined ? box.width : image.naturalWidth * scale;
-    const height = scale === undefined ? box.height : image.naturalHeight * scale;
-    const { x, y } = resolveObjectPosition(style.objectPosition, box.width - width, box.height - height);
-    return { left: box.left + x, top: box.top + y, width, height };
   }
 
   function isVerified(bubble) {
@@ -123,6 +109,12 @@
   }
 
   function render(page, rect, style) {
+    const { offsetWidth, offsetHeight, naturalWidth, naturalHeight } = page.image;
+    if (!offsetWidth || !offsetHeight) {
+      if (page.layer) page.layer.hidden = true;
+      return;
+    }
+
     if (!page.layer) {
       page.layer = document.createElement("div");
       page.layer.className = "mta-page";
@@ -135,15 +127,24 @@
       root.append(page.layer);
     }
     page.layer.hidden = false;
-    const box = imageContentRect(page.image, rect, style);
-    pixelStyles(page.layer, box);
-    const artwork = positionArtwork(page.image, box, style);
+    const box = imageContentBox(offsetWidth, offsetHeight, style);
+    const artwork = positionArtwork(box.width, box.height, naturalWidth, naturalHeight,
+      style.objectFit, style.objectPosition);
+    const xScale = rect.width / offsetWidth;
+    const yScale = rect.height / offsetHeight;
+    pixelStyles(page.layer, {
+      left: rect.left + box.left * xScale,
+      top: rect.top + box.top * yScale,
+      width: box.width * xScale,
+      height: box.height * yScale,
+    });
     const { image_width, image_height } = page.result;
     page.bubbles.forEach((bubble, index) => {
-      const scaled = scaleBubbleToDisplay(bubble.bbox, image_width, image_height, artwork.width, artwork.height);
+      const scaled = scaleBubbleToDisplay(bubble.bbox, image_width, image_height,
+        artwork.width * xScale, artwork.height * yScale);
       pixelStyles(page.layer.children[index], {
-        left: scaled.left + artwork.left - box.left,
-        top: scaled.top + artwork.top - box.top,
+        left: scaled.left + artwork.x * xScale,
+        top: scaled.top + artwork.y * yScale,
         width: scaled.width,
         height: scaled.height,
         fontSize: (bubble.layout?.font_px || 16) * scaled.fontScale,
