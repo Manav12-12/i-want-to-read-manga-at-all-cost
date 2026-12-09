@@ -423,3 +423,42 @@ def test_ollama_and_gemini_handle_network_errors_without_raising():
     finally:
         ollama.close()
         gemini.close()
+
+
+@pytest.mark.parametrize(("factory", "path"), [
+    (lambda transport: OpenAICompatibleProvider("offline", transport=transport),
+     ("max_completion_tokens",)),
+    (lambda transport: GeminiProvider("offline", transport=transport),
+     ("generationConfig", "maxOutputTokens")),
+    (lambda transport: OllamaProvider(transport=transport), ("options", "num_predict")),
+])
+def test_provider_output_limit_is_optional_and_forwarded(factory, path):
+    payloads = []
+
+    def handle(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    with factory(httpx.MockTransport(handle)) as provider:
+        messages = [{"role": "user", "content": "Translate."}]
+        provider.complete(messages)
+        provider.complete(messages, max_output_tokens=17)
+
+    assert path[0] not in payloads[0]
+    value = payloads[1]
+    for key in path:
+        value = value[key]
+    assert value == 17
+
+
+def test_gemini_reports_thought_tokens_even_without_candidates():
+    def handle(request):
+        return httpx.Response(200, json={"usageMetadata": {
+            "promptTokenCount": 12, "thoughtsTokenCount": 8, "totalTokenCount": 20,
+        }})
+
+    with GeminiProvider("offline", transport=httpx.MockTransport(handle)) as provider:
+        response = provider.complete([{"role": "user", "content": "Translate."}])
+    assert response.raw_error
+    assert response.prompt_tokens == 12
+    assert response.completion_tokens == 8

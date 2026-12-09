@@ -1,18 +1,22 @@
 import base64
+import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from threading import Barrier, BrokenBarrierError, Thread
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
+from manga_agent import cli
 from manga_agent.agent import MangaTranslationAgent
 from manga_agent.detector import StaticDetector
 from manga_agent.dictionary import JMdictLookup
 from manga_agent.models import BoundingBox
 from manga_agent.ocr import MockOcrEngine
-from manga_agent.providers import LLMResponse, MockLLMProvider
+from manga_agent.providers import LLMResponse, MockLLMProvider, OllamaProvider
 from manga_agent.server import create_server
 from manga_agent.storage import Storage
 
@@ -124,3 +128,71 @@ def test_glossary_and_cors(backend):
         assert "Content-Type" in response.headers["Access-Control-Allow-Headers"]
     denied = client.get("/health", headers={"Origin": "http://127.0.0.1.example"})
     assert "Access-Control-Allow-Origin" not in denied.headers
+
+
+def test_cli_text_only_manga_ocr_escalates_plausible_dialogue(tmp_path, monkeypatch):
+    requests = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        message = {"content": '{"translations":[{"bubble_id":"b1","text":"Are you OK?"}]}'}
+        if len(requests) == 2:
+            message = {"tool_calls": [{"function": {
+                "name": "inspect_panel_crop", "arguments": {"bubble_id": "b1"},
+            }}]}
+        elif len(requests) == 3:
+            assert payload["messages"][-1]["images"]
+            message = {"content": '{"translations":[{"bubble_id":"b1","text":"You OK?"}]}'}
+        return httpx.Response(200, json={
+            "message": message, "prompt_eval_count": 100, "eval_count": 20,
+        })
+
+    provider = OllamaProvider(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(cli, "build_provider_from_env", lambda: provider)
+    crops = []
+
+    class TextOnlyMangaOcr:
+        def __call__(self, crop):
+            crops.append(crop.size)
+            return "大丈夫ですか？"
+
+    monkeypatch.setitem(sys.modules, "manga_ocr", SimpleNamespace(MangaOcr=TextOnlyMangaOcr))
+    page = Image.new("RGB", (400, 600), "black")
+    draw = ImageDraw.Draw(page)
+    draw.ellipse((220, 90, 345, 260), fill="white")
+    draw.rectangle((265, 130, 280, 215), fill="black")
+    with BytesIO() as buffer:
+        page.save(buffer, format="PNG")
+        payload = {"image_base64": base64.b64encode(buffer.getvalue()).decode(), "series_id": "s"}
+
+    results = []
+
+    def make_server(*args):
+        server = create_server(*args)
+
+        def serve_one():
+            server.timeout = 5
+            thread = Thread(target=server.handle_request)
+            thread.start()
+            try:
+                with httpx.Client(trust_env=False) as client:
+                    response = client.post(f"http://127.0.0.1:{server.server_port}/translate", json=payload)
+                assert response.status_code == 200
+                results.append(response.json())
+            finally:
+                thread.join(timeout=5)
+
+        monkeypatch.setattr(server, "serve_forever", serve_one)
+        return server
+
+    monkeypatch.setattr(cli, "create_server", make_server)
+    assert cli.main(["serve", "--port", "0", "--db", str(tmp_path / "cli.sqlite")]) == 0
+    assert len(crops) == 1 and len(requests) == 3
+    assert all(request["options"]["num_predict"] > 0 for request in requests)
+    result = results[0]
+    assert result["trace"]["escalated_bubbles"] == ["b1"]
+    assert result["trace"]["stop_reason"] == "completed"
+    assert result["trace"]["prompt_tokens"] == 300
+    assert result["bubbles"][0]["used_vision_fallback"] is True
+    assert result["bubbles"][0]["translated_en"] == "You OK?"

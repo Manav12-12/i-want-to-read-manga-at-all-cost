@@ -1,6 +1,7 @@
 """OCR adapters and escalation for uncertain text."""
 
 import re
+from dataclasses import replace
 from collections.abc import Callable, Mapping
 from typing import Protocol, runtime_checkable
 from unicodedata import category
@@ -11,7 +12,7 @@ from .models import DetectedBubble, OcrCandidate
 
 _JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff々]")
 _KATAKANA = re.compile(r"[ァ-ヺー]+")
-Model = Callable[[Image.Image], str]
+Model = Callable[[Image.Image], str | tuple[str, float]]
 
 
 def classify_ocr_candidate(
@@ -50,11 +51,11 @@ def _load_model() -> Model:
 class MangaOcrEngine:
     def __init__(
         self,
-        loader: Callable[[], Model] = _load_model,
+        loader: Callable[[], Model] | None = None,
         padding_px: int = 4,
         fallback_on_missing: bool = True,
     ):
-        self.loader = loader
+        self.loader = loader if loader is not None else _load_model
         self.padding_px = padding_px
         self.fallback_on_missing = fallback_on_missing
         self.model: Model | None = None
@@ -82,8 +83,16 @@ class MangaOcrEngine:
             min(page.width, box.right + pad),
             min(page.height, box.bottom + pad),
         ))
-        # The Manga OCR adapter only returns text. Use a nominal confidence.
-        return classify_ocr_candidate(bubble.bubble_id, self.model(crop), 0.85)
+        result = self.model(crop)
+        if isinstance(result, tuple):
+            text, confidence = result
+            if 0.0 <= confidence <= 1.0:
+                return classify_ocr_candidate(bubble.bubble_id, text, confidence)
+        else:
+            text = result
+        # Text-only Manga OCR exposes no confidence. Require vision confirmation.
+        candidate = classify_ocr_candidate(bubble.bubble_id, text, 0.0)
+        return replace(candidate, needs_vision_fallback=True)
 
 
 class MockOcrEngine:
