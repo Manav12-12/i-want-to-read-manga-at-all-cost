@@ -9,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 from queue import Queue
 from threading import Thread
+from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -111,8 +112,13 @@ def reader(tmp_path: Path) -> Iterator[tuple[str, Queue[PageTranslationResult]]]
     web_root = tmp_path / "reader"
     web_root.mkdir()
     draw_manga_page(web_root / "manga-page.png")
-    draw_manga_page(web_root / "manga-page-2.png", NEXT_PAGE_SIZE)
+    image_root = tmp_path / "images"
+    image_root.mkdir()
+    next_page = image_root / "manga-page-2.png"
+    draw_manga_page(next_page, NEXT_PAGE_SIZE)
     handler = partial(SimpleHTTPRequestHandler, directory=web_root)
+    # The image server serves files without adding CORS headers.
+    image_handler = partial(SimpleHTTPRequestHandler, directory=image_root)
 
     translated: Queue[PageTranslationResult] = Queue()
 
@@ -125,12 +131,20 @@ def reader(tmp_path: Path) -> Iterator[tuple[str, Queue[PageTranslationResult]]]
         agent = MangaTranslationAgent(
             provider, storage, ConnectedComponentDetector(), ocr, JMdictLookup(),
         )
-        with serve(create_server(agent, port=0)) as backend_origin:
+        with (
+            serve(create_server(agent, port=0)) as backend_origin,
+            serve(ThreadingHTTPServer(("127.0.0.1", 0), image_handler)) as image_origin,
+        ):
             (web_root / "reader.html").write_text(
-                FIXTURE.read_text(encoding="utf-8").replace("__BACKEND_ORIGIN__", backend_origin),
+                FIXTURE.read_text(encoding="utf-8")
+                .replace("__BACKEND_ORIGIN__", backend_origin)
+                .replace("__IMAGE_ORIGIN__", image_origin),
                 encoding="utf-8",
             )
             with serve(ThreadingHTTPServer(("127.0.0.1", 0), handler)) as origin:
+                request = Request(f"{image_origin}/{next_page.name}", headers={"Origin": origin})
+                with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
+                    assert "Access-Control-Allow-Origin" not in response.headers
                 yield f"{origin}/reader.html", translated
 
 
@@ -179,14 +193,25 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
         assert not console_errors, "\n".join(console_errors)
         for badge in driver.find_elements(*ERROR_BADGE):
             assert not badge.is_displayed(), badge.text
-        overlays = driver.find_elements(*OVERLAY)
-        return overlays if len(overlays) == len(DIALOGUE) and all(
-            overlay.is_displayed() for overlay in overlays
-        ) else False
+        overlays = [overlay for overlay in driver.find_elements(*OVERLAY) if overlay.is_displayed()]
+        return overlays if len(overlays) == len(DIALOGUE) else False
 
     overlays = wait.until(translated_overlays, "Expected both English speech bubbles")
     image = firefox.find_element(By.ID, "manga-page")
     next_image = firefox.find_element(By.ID, "manga-page-2")
+    assert firefox.execute_script("""
+        const image = arguments[0];
+        if (!image.complete || !image.naturalWidth ||
+            new URL(image.currentSrc).origin === location.origin) return false;
+        const canvas = document.createElement("canvas");
+        canvas.getContext("2d").drawImage(image, 0, 0);
+        try {
+            canvas.toDataURL();
+            return false;
+        } catch (error) {
+            return error.name === "SecurityError";
+        }
+    """, next_image)
 
     def next_page_is_below_viewport() -> bool:
         return firefox.execute_script(
@@ -205,12 +230,12 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
 
     screenshot_dir = Path(os.environ.get("MANGA_E2E_SCREENSHOT_DIR") or tmp_path)
     screenshot_dir.mkdir(parents=True, exist_ok=True)
-    original_src = image.get_property("currentSrc")
 
     def toggle() -> None:
         ActionChains(firefox).key_down(Keys.ALT).send_keys("t").key_up(Keys.ALT).perform()
 
-    def check_alignment(current: list[WebElement], suffix: str = "") -> None:
+    def check_alignment(image: WebElement, current: list[WebElement], suffix: str = "") -> None:
+        original_src = image.get_property("currentSrc")
         assert [" ".join(overlay.text.split()) for overlay in current] == [
             english for _, _, english in DIALOGUE
         ]
@@ -224,11 +249,12 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
 
         # Measure the visible Japanese bubbles directly from Firefox's pixels.
         # Isolate the white bubble interiors from the gray artwork and gutters.
-        rect = image.rect
-        dpr = firefox.execute_script("return devicePixelRatio")
+        dpr, scroll_x, scroll_y, *edges = firefox.execute_script("""
+            const {left, top, right, bottom} = arguments[0].getBoundingClientRect();
+            return [devicePixelRatio, scrollX, scrollY, left, top, right, bottom];
+        """, image)
         left, top, right, bottom = (
-            round(value * dpr) for value in
-            (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
+            round(edge * dpr) for edge in edges
         )
         with Image.open(BytesIO(screenshot)) as viewport:
             rendered_page = viewport.crop((left, top, right, bottom)).convert("L")
@@ -238,8 +264,8 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
         for actual, bubble in zip(rects, bubbles, strict=True):
             box = bubble.bbox
             expected = {
-                "x": (left + box.x) / dpr,
-                "y": (top + box.y) / dpr,
+                "x": (left + box.x) / dpr + scroll_x,
+                "y": (top + box.y) / dpr + scroll_y,
                 "width": box.width / dpr,
                 "height": box.height / dpr,
             }
@@ -251,9 +277,12 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
         restored = wait.until(translated_overlays, "Expected English overlays after the second Alt+T")
         assert [overlay.rect for overlay in restored] == rects
 
-    check_alignment(overlays)
+    check_alignment(image, overlays)
     initial_width = overlays[0].rect["width"]
     firefox.set_window_size(620, 830)
     wait.until(lambda _: overlays[0].rect["width"] < initial_width)
-    check_alignment(overlays, "_resized")
+    check_alignment(image, overlays, "_resized")
+    firefox.execute_script("arguments[0].scrollIntoView({block: 'start'})", next_image)
+    next_overlays = wait.until(translated_overlays, "Expected overlays on the cross-origin page")
+    check_alignment(next_image, next_overlays, "_cross_origin")
     assert not console_errors, "\n".join(console_errors)
