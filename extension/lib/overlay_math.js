@@ -1,0 +1,51 @@
+export const defaultSettings = {
+  backendUrl: "http://127.0.0.1:8787",
+  seriesId: "",
+  autoPrefetch: true,
+};
+
+export function backendOrigin(value) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) ||
+      !["127.0.0.1", "localhost"].includes(url.hostname) ||
+      url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Enter a local backend origin such as http://127.0.0.1:8787.");
+  }
+  return url.origin;
+}
+
+export function scaleBubbleToDisplay(bbox, naturalWidth, naturalHeight, displayWidth, displayHeight) {
+  const xScale = displayWidth / naturalWidth;
+  const yScale = displayHeight / naturalHeight;
+  return {
+    left: bbox.x * xScale,
+    top: bbox.y * yScale,
+    width: bbox.width * xScale,
+    height: bbox.height * yScale,
+    fontScale: Math.min(xScale, yScale),
+  };
+}
+
+export function isMangaImage({ width, height }) {
+  return width >= 240 && height >= 240;
+}
+
+export function selectPrefetchTargets(imageDescriptors, currentIndex, lookahead = 2) {
+  return imageDescriptors.slice(currentIndex + 1)
+    .filter((image) => !image.translated && isMangaImage(image))
+    .slice(0, Math.max(0, lookahead));
+}
+
+export function deriveSeriesIdFromUrl(urlString) {
+  const url = new URL(urlString);
+  const parts = url.pathname.split("/").filter(Boolean);
+  const marker = parts.findIndex((part) => /^(manga|series|title|comic|webtoon)$/i.test(part));
+  const slug = parts[marker + 1] || url.hostname;
+  return decodeURIComponent(slug).toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || url.hostname;
+}
+
+export async function hashImage(bytes, subtle = crypto.subtle) {
+  const digest = await subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}

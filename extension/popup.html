@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Manga Translator Agent</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px/1.45 system-ui, sans-serif; }
+    body { min-width: 260px; margin: 0; padding: 16px; }
+    h1 { font-size: 17px; margin: 0 0 12px; }
+    form { display: grid; gap: 10px; }
+    label:not(.checkbox) { display: grid; gap: 4px; }
+    input, button { font: inherit; }
+    input:not([type="checkbox"]), button { padding: 5px 8px; }
+    button { justify-self: start; }
+    p { margin: 10px 0 0; }
+  </style>
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <h1>Manga Translator Agent</h1>
+  <form>
+    <label>Local backend URL
+      <input name="backendUrl" type="url" required>
+    </label>
+    <label>Series ID
+      <input name="seriesId" type="text" placeholder="Use the reader URL">
+    </label>
+    <label class="checkbox">
+      <input name="autoPrefetch" type="checkbox"> Prefetch upcoming pages
+    </label>
+    <button type="submit" disabled>Save settings</button>
+  </form>
+  <p role="status" id="status"></p>
+  <p><kbd>Alt</kbd> + <kbd>T</kbd> toggles translations on the reader.</p>
+</body>
+</html>
