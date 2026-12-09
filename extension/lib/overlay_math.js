@@ -26,6 +26,25 @@ export function scaleBubbleToDisplay(bbox, naturalWidth, naturalHeight, displayW
   };
 }
 
+function positionOffset(value, freeSpace) {
+  const resolveTerm = (term) => term.endsWith("%")
+    ? freeSpace * parseFloat(term) / 100
+    : parseFloat(term);
+  const lengthPercentage = /^-?[\d.]+(?:%|px)$/;
+  if (lengthPercentage.test(value)) return resolveTerm(value);
+
+  const sum = /^calc\((-?[\d.]+(?:%|px)) ([+-]) ([\d.]+(?:%|px))\)$/.exec(value);
+  if (!sum) return freeSpace / 2;
+  const [, first, operator, second] = sum;
+  return resolveTerm(first) + (operator === "-" ? -1 : 1) * resolveTerm(second);
+}
+
+export function resolveObjectPosition(position, freeWidth, freeHeight) {
+  // Firefox serializes edge offsets as calc() length-percentages, one per axis.
+  const [x, y] = position.match(/calc\([^()]*\)|\S+/g) ?? [];
+  return { x: positionOffset(x, freeWidth), y: positionOffset(y, freeHeight) };
+}
+
 export function isMangaImage({ width, height }) {
   return width >= 240 && height >= 240;
 }

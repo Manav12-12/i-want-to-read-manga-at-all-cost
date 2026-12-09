@@ -5,7 +5,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+from queue import Queue
 from threading import Thread
 
 import pytest
@@ -19,7 +21,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from manga_agent.agent import MangaTranslationAgent
 from manga_agent.detector import ConnectedComponentDetector
 from manga_agent.dictionary import JMdictLookup
-from manga_agent.models import BoundingBox
+from manga_agent.models import BoundingBox, PageTranslationResult
 from manga_agent.ocr import MockOcrEngine
 from manga_agent.providers import LLMResponse, MockLLMProvider
 from manga_agent.server import create_server
@@ -28,6 +30,7 @@ from manga_agent.storage import Storage
 FIXTURE = Path(__file__).with_name("fixtures") / "reader.html"
 EXTENSION = Path(__file__).resolve().parents[2] / "extension"
 PAGE_SIZE = (720, 960)
+NEXT_PAGE_SIZE = (720, 980)
 DIALOGUE = (
     (BoundingBox(400, 57, 220, 135), "急いで！", "Hurry!"),
     (BoundingBox(84, 475, 246, 140), "待って！", "Wait for me!"),
@@ -36,12 +39,12 @@ OVERLAY = (By.CSS_SELECTOR, ".mta-bubble-overlay")
 ERROR_BADGE = (By.CSS_SELECTOR, ".mta-error")
 
 
-def draw_manga_page(path: Path) -> None:
+def draw_manga_page(path: Path, size: tuple[int, int] = PAGE_SIZE) -> None:
     font_path = subprocess.check_output(
         ["fc-match", "-f", "%{file}", "sans-serif:lang=ja"], text=True,
     )
     font = ImageFont.truetype(font_path, 38)
-    page = Image.new("RGB", PAGE_SIZE, "#d3d3d3")
+    page = Image.new("RGB", size, "#d3d3d3")
     draw = ImageDraw.Draw(page)
 
     # Two inked panels over a gray gutter keep the bubble regions enclosed.
@@ -58,7 +61,8 @@ def draw_manga_page(path: Path) -> None:
             fill="#383838",
         )
 
-    for x, y in ((220, 260), (470, 740)):
+    figures = ((220, 260), (470, 740)) if size == PAGE_SIZE else ((270, 280), (410, 760))
+    for x, y in figures:
         draw.ellipse((x - 29, y - 29, x + 29, y + 29), fill="#242424")
         draw.polygon(
             [(x - 24, y + 24), (x + 30, y + 24), (x + 48, y + 103),
@@ -94,12 +98,12 @@ def serve(server: ThreadingHTTPServer) -> Iterator[str]:
 
 
 @pytest.fixture
-def reader(tmp_path: Path) -> Iterator[str]:
+def reader(tmp_path: Path) -> Iterator[tuple[str, Queue[PageTranslationResult]]]:
     translations = [
         {"bubble_id": f"b{index}", "text": english}
         for index, (_, _, english) in enumerate(DIALOGUE, 1)
     ]
-    provider = MockLLMProvider([LLMResponse(json.dumps({"translations": translations}))])
+    provider = MockLLMProvider(default_response=LLMResponse(json.dumps({"translations": translations})))
     ocr = MockOcrEngine({
         f"b{index}": (japanese, 0.99)
         for index, (_, japanese, _) in enumerate(DIALOGUE, 1)
@@ -107,9 +111,17 @@ def reader(tmp_path: Path) -> Iterator[str]:
     web_root = tmp_path / "reader"
     web_root.mkdir()
     draw_manga_page(web_root / "manga-page.png")
+    draw_manga_page(web_root / "manga-page-2.png", NEXT_PAGE_SIZE)
     handler = partial(SimpleHTTPRequestHandler, directory=web_root)
 
-    with Storage(tmp_path / "state.sqlite3") as storage:
+    translated: Queue[PageTranslationResult] = Queue()
+
+    class RecordingStorage(Storage):
+        def put_cached_translation(self, result: PageTranslationResult) -> None:
+            super().put_cached_translation(result)
+            translated.put(result)
+
+    with RecordingStorage(tmp_path / "state.sqlite3") as storage:
         agent = MangaTranslationAgent(
             provider, storage, ConnectedComponentDetector(), ocr, JMdictLookup(),
         )
@@ -119,7 +131,7 @@ def reader(tmp_path: Path) -> Iterator[str]:
                 encoding="utf-8",
             )
             with serve(ThreadingHTTPServer(("127.0.0.1", 0), handler)) as origin:
-                yield f"{origin}/reader.html"
+                yield f"{origin}/reader.html", translated
 
 
 @pytest.fixture
@@ -148,7 +160,7 @@ def firefox(monkeypatch: pytest.MonkeyPatch) -> Iterator[webdriver.Firefox]:
 # Task 9 specifies the temporary add-on API, which newer Selenium deprecates.
 @pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
 def test_real_firefox_loads_extension_translates_aligns_and_toggles(
-    firefox: webdriver.Firefox, reader: str, tmp_path: Path,
+    firefox: webdriver.Firefox, reader: tuple[str, Queue[PageTranslationResult]], tmp_path: Path,
 ) -> None:
     console_errors: list[str] = []
 
@@ -159,7 +171,8 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
     firefox.script.add_console_message_handler(record_console_error)
     firefox.script.add_javascript_error_handler(lambda entry: console_errors.append(entry.text))
     assert firefox.install_addon(str(EXTENSION), temporary=True) == "manga-translator-agent@local"
-    firefox.get(reader)
+    url, translated = reader
+    firefox.get(url)
     wait = WebDriverWait(firefox, 15)
 
     def translated_overlays(driver: webdriver.Firefox) -> list[WebElement] | bool:
@@ -173,35 +186,74 @@ def test_real_firefox_loads_extension_translates_aligns_and_toggles(
 
     overlays = wait.until(translated_overlays, "Expected both English speech bubbles")
     image = firefox.find_element(By.ID, "manga-page")
-    assert (image.get_property("naturalWidth"), image.get_property("naturalHeight")) == PAGE_SIZE
-    image_rect = image.rect
-    scale_x = image_rect["width"] / PAGE_SIZE[0]
-    scale_y = image_rect["height"] / PAGE_SIZE[1]
-    assert 0 < scale_x < 1 and 0 < scale_y < 1
+    next_image = firefox.find_element(By.ID, "manga-page-2")
 
-    for overlay, (box, _, english) in zip(overlays, DIALOGUE, strict=True):
-        assert " ".join(overlay.text.split()) == english
-        expected = {
-            "x": image_rect["x"] + box.x * scale_x,
-            "y": image_rect["y"] + box.y * scale_y,
-            "width": box.width * scale_x,
-            "height": box.height * scale_y,
-        }
-        assert overlay.rect == pytest.approx(expected, abs=6)
+    def next_page_is_below_viewport() -> bool:
+        return firefox.execute_script(
+            "return arguments[0].getBoundingClientRect().top >= innerHeight", next_image,
+        )
+
+    assert next_page_is_below_viewport()
+    first = translated.get(timeout=15)
+    prefetched = translated.get(timeout=15)
+    assert (first.page_index, first.image_width, first.image_height) == (0, *PAGE_SIZE)
+    assert (prefetched.page_index, prefetched.image_width, prefetched.image_height) == (
+        1, *NEXT_PAGE_SIZE,
+    )
+    assert prefetched.page_hash != first.page_hash and prefetched.bubbles
+    assert next_page_is_below_viewport()
 
     screenshot_dir = Path(os.environ.get("MANGA_E2E_SCREENSHOT_DIR") or tmp_path)
     screenshot_dir.mkdir(parents=True, exist_ok=True)
-    assert firefox.save_screenshot(str(screenshot_dir / "e2e_translated.png"))
-
     original_src = image.get_property("currentSrc")
-    ActionChains(firefox).key_down(Keys.ALT).send_keys("t").key_up(Keys.ALT).perform()
-    wait.until(lambda _: all(not overlay.is_displayed() for overlay in overlays))
-    assert image.is_displayed() and image.get_property("currentSrc") == original_src
-    assert firefox.save_screenshot(str(screenshot_dir / "e2e_original_toggled.png"))
 
-    ActionChains(firefox).key_down(Keys.ALT).send_keys("t").key_up(Keys.ALT).perform()
-    restored = wait.until(translated_overlays, "Expected English overlays after the second Alt+T")
-    assert [" ".join(overlay.text.split()) for overlay in restored] == [
-        english for _, _, english in DIALOGUE
-    ]
+    def toggle() -> None:
+        ActionChains(firefox).key_down(Keys.ALT).send_keys("t").key_up(Keys.ALT).perform()
+
+    def check_alignment(current: list[WebElement], suffix: str = "") -> None:
+        assert [" ".join(overlay.text.split()) for overlay in current] == [
+            english for _, _, english in DIALOGUE
+        ]
+        rects = [overlay.rect for overlay in current]
+        assert firefox.save_screenshot(str(screenshot_dir / f"e2e_translated{suffix}.png"))
+        toggle()
+        wait.until(lambda _: all(not overlay.is_displayed() for overlay in current))
+        assert image.is_displayed() and image.get_property("currentSrc") == original_src
+        screenshot = firefox.get_screenshot_as_png()
+        (screenshot_dir / f"e2e_original_toggled{suffix}.png").write_bytes(screenshot)
+
+        # Measure the visible Japanese bubbles directly from Firefox's pixels.
+        # Isolate the white bubble interiors from the gray artwork and gutters.
+        rect = image.rect
+        dpr = firefox.execute_script("return devicePixelRatio")
+        left, top, right, bottom = (
+            round(value * dpr) for value in
+            (rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
+        )
+        with Image.open(BytesIO(screenshot)) as viewport:
+            rendered_page = viewport.crop((left, top, right, bottom)).convert("L")
+        rendered_page = rendered_page.point(lambda value: 255 if value >= 240 else 0)
+        bubbles = ConnectedComponentDetector().detect(rendered_page)
+        assert len(bubbles) == len(rects)
+        for actual, bubble in zip(rects, bubbles, strict=True):
+            box = bubble.bbox
+            expected = {
+                "x": (left + box.x) / dpr,
+                "y": (top + box.y) / dpr,
+                "width": box.width / dpr,
+                "height": box.height / dpr,
+            }
+            assert actual == pytest.approx(expected, abs=2), firefox.execute_script(
+                "return getComputedStyle(arguments[0]).objectPosition", image,
+            )
+
+        toggle()
+        restored = wait.until(translated_overlays, "Expected English overlays after the second Alt+T")
+        assert [overlay.rect for overlay in restored] == rects
+
+    check_alignment(overlays)
+    initial_width = overlays[0].rect["width"]
+    firefox.set_window_size(620, 830)
+    wait.until(lambda _: overlays[0].rect["width"] < initial_width)
+    check_alignment(overlays, "_resized")
     assert not console_errors, "\n".join(console_errors)
