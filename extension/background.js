@@ -16,7 +16,7 @@ async function backendRequest(origin, path, options) {
 async function captureRemoteImage(src) {
   const url = new URL(src);
   if (!["http:", "https:"].includes(url.protocol)) throw new Error("Unsupported image URL.");
-  const response = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(15000) });
+  const response = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error(`Image returned HTTP ${response.status}`);
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

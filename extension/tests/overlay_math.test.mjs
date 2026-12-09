@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 // Load the browser ES module without requiring Node's .js module autodetection.
 const source = await readFile(new URL("../lib/overlay_math.js", import.meta.url), "utf8");
 const {
-  resolveObjectPosition, scaleBubbleToDisplay, selectPrefetchTargets, deriveSeriesIdFromUrl, hashImage,
+  intersectClip, resolveObjectPosition, scaleBubbleToDisplay, selectPrefetchTargets, deriveSeriesIdFromUrl, hashImage,
 } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 
 test("maps natural coordinates to responsive viewport size", () => {
@@ -65,4 +65,16 @@ test("unavailable pages leave both lookahead slots for upcoming untranslated pag
     { ...manga, id: "outside-window" },
   ];
   assert.deepEqual(selectPrefetchTargets(imgs, 0).map(({ id }) => id), ["next", "later"]);
+});
+
+test("intersects viewport and nested overflow clips independently by axis", () => {
+  const image = { left: -40, top: 20, right: 440, bottom: 700 };
+  const viewport = { left: 0, top: 0, right: 500, bottom: 600 };
+  const pane = { left: 30, top: 80, right: 400, bottom: 310 };
+  const inner = { left: 50, top: 120, right: 320, bottom: 280 };
+  const visible = intersectClip(intersectClip(intersectClip(image, viewport), pane, false, true),
+    inner, true, false);
+  assert.deepEqual(visible, { left: 50, top: 80, right: 320, bottom: 310 });
+  assert.equal(intersectClip(visible, { ...pane, top: 310, bottom: 500 }), null);
+  assert.equal(intersectClip(null, pane), null);
 });

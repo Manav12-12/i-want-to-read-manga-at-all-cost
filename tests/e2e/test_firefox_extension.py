@@ -107,7 +107,12 @@ def partial_attempts() -> int:
 
 
 @pytest.fixture
-def reader(tmp_path: Path, partial_attempts: int) -> Iterator[tuple[str, Queue[PageTranslationResult]]]:
+def require_image_cookie() -> bool:
+    return False
+
+
+@pytest.fixture
+def reader(tmp_path: Path, partial_attempts: int, require_image_cookie: bool) -> Iterator[tuple[str, Queue[PageTranslationResult]]]:
     translations = [
         {"bubble_id": f"b{index}", "text": english}
         for index, (_, _, english) in enumerate(DIALOGUE, 1)
@@ -138,9 +143,23 @@ def reader(tmp_path: Path, partial_attempts: int) -> Iterator[tuple[str, Queue[P
             next_page.with_suffix(".jpg"), quality=95, exif=exif,
         )
     next_page = next_page.with_suffix(".jpg")
-    handler = partial(SimpleHTTPRequestHandler, directory=web_root)
-    # The image server serves files without adding CORS headers.
-    image_handler = partial(SimpleHTTPRequestHandler, directory=image_root)
+    cookie = "reader_session=authorized"
+
+    class ReaderHandler(SimpleHTTPRequestHandler):
+        def end_headers(self) -> None:
+            if require_image_cookie and self.path == "/reader.html":
+                self.send_header("Set-Cookie", f"{cookie}; Path=/; HttpOnly")
+            super().end_headers()
+
+    class ImageHandler(SimpleHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if require_image_cookie and self.headers.get("Cookie") != cookie:
+                self.send_error(403)
+                return
+            super().do_GET()
+
+    handler = partial(ReaderHandler, directory=web_root)
+    image_handler = partial(ImageHandler, directory=image_root)
 
     translated: Queue[PageTranslationResult] = Queue()
 
@@ -170,7 +189,7 @@ def reader(tmp_path: Path, partial_attempts: int) -> Iterator[tuple[str, Queue[P
                 encoding="utf-8",
             )
             with serve(ThreadingHTTPServer(("127.0.0.1", 0), handler)) as origin:
-                request = Request(f"{image_origin}/{next_page.name}", headers={"Origin": origin})
+                request = Request(f"{image_origin}/{next_page.name}", headers={"Origin": origin, "Cookie": cookie})
                 with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
                     assert "Access-Control-Allow-Origin" not in response.headers
                 yield f"{origin}/reader.html", translated
@@ -252,6 +271,7 @@ def extension_console(firefox: webdriver.Firefox, tmp_path: Path) -> Iterator[No
     assert not console_errors, "\n".join(console_errors)
 
 
+@pytest.mark.parametrize("require_image_cookie", [True])
 @pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
 def test_real_firefox_loads_extension_translates_aligns_and_toggles(
     firefox: webdriver.Firefox, extension_console: None,
@@ -489,3 +509,53 @@ def test_real_firefox_prefetch_skips_completed_page(
     assert translated.get(timeout=8).page_index == 3
     with pytest.raises(Empty):
         translated.get(timeout=1)
+
+
+@pytest.mark.filterwarnings("ignore:install_addon is deprecated:DeprecationWarning")
+def test_real_firefox_clips_overlays_to_scroll_pane(
+    firefox: webdriver.Firefox, extension_console: None,
+    reader: tuple[str, Queue[PageTranslationResult]],
+) -> None:
+    url, _ = reader
+    firefox.get(url)
+    wait = WebDriverWait(firefox, 5)
+    overlay = wait.until(EC.visibility_of_element_located(OVERLAY))
+    firefox.execute_script("""
+        const pane = document.querySelector("main");
+        Object.assign(pane.style, {
+            height: "190px", paddingBottom: "0", overflow: "auto", border: "8px solid #333",
+        });
+        arguments[0].style.backgroundColor = "rgb(255, 0, 255)";
+    """, overlay)
+
+    def clipped_at_top(_: webdriver.Firefox) -> bool:
+        x, top, bottom, edge, dpr = firefox.execute_script("""
+            const bubble = arguments[0].getBoundingClientRect();
+            const pane = document.querySelector("main");
+            return [bubble.left + 5, bubble.top, bubble.bottom,
+                pane.getBoundingClientRect().top + pane.clientTop, devicePixelRatio];
+        """, overlay)
+        if not top + 5 < edge < bottom - 5:
+            return False
+        with Image.open(BytesIO(firefox.get_screenshot_as_png())) as screenshot:
+            pixels = screenshot.convert("RGB")
+            pink = (255, 0, 255)
+            return (pixels.getpixel((round(x * dpr), round((edge + 4) * dpr))) == pink
+                    and pixels.getpixel((round(x * dpr), round((edge - 4) * dpr))) != pink)
+
+    firefox.execute_script('document.querySelector("main").scrollTop = 75')
+    wait.until(clipped_at_top, "Expected the first bubble to be painted only inside the pane")
+    firefox.execute_script("""
+        const pane = document.querySelector("main");
+        pane.style.height = "60px";
+        pane.scrollTop = 670;
+    """)
+    wait.until(lambda _: not overlay.is_displayed())
+    firefox.execute_script("""
+        const pane = document.querySelector("main");
+        pane.style.height = "190px";
+        pane.scrollTop = 75;
+    """)
+    wait.until(clipped_at_top)
+    firefox.set_window_size(600, 830)
+    wait.until(clipped_at_top)

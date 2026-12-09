@@ -88,3 +88,12 @@ export async function hashImage(bytes, subtle = crypto.subtle) {
   const digest = await subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+
+export function intersectClip(rect, clip, clipX = true, clipY = true) {
+  if (!rect) return null;
+  const left = clipX ? Math.max(rect.left, clip.left) : rect.left;
+  const right = clipX ? Math.min(rect.right, clip.right) : rect.right;
+  const top = clipY ? Math.max(rect.top, clip.top) : rect.top;
+  const bottom = clipY ? Math.min(rect.bottom, clip.bottom) : rect.bottom;
+  return left < right && top < bottom ? { left, top, right, bottom } : null;
+}

@@ -1,20 +1,20 @@
 import base64
 import json
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from io import BytesIO
-from threading import Barrier, BrokenBarrierError, Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from PIL import Image, ImageDraw
 
-from manga_agent import cli
+from manga_agent import cli, server as server_module
 from manga_agent.agent import MangaTranslationAgent
 from manga_agent.detector import StaticDetector
 from manga_agent.dictionary import JMdictLookup
-from manga_agent.models import BoundingBox
+from manga_agent.models import BoundingBox, PageTranslationResult
 from manga_agent.ocr import MockOcrEngine
 from manga_agent.providers import LLMResponse, MockLLMProvider, OllamaProvider
 from manga_agent.server import create_server
@@ -105,33 +105,55 @@ def test_incomplete_translation_can_be_retried(backend, monkeypatch):
     assert cached["cache_hit"] is True
 
 
-def test_concurrent_duplicates_share_translation(backend, monkeypatch):
+@pytest.mark.parametrize("outcome", ["complete", "incomplete", "error"])
+def test_concurrent_duplicates_share_translation(backend, monkeypatch, outcome):
     client, payload, provider = backend
-    concurrent = Barrier(2)
-    provider_overlap = Barrier(2)
+    provider_entered = Event()
+    waiter_joined = Event()
     complete = provider.complete
 
+    class ObservedFlight(Future[PageTranslationResult]):
+        def result(self, timeout: float | None = None) -> PageTranslationResult:
+            waiter_joined.set()
+            return super().result(timeout)
+
+    monkeypatch.setattr(server_module, "Future", ObservedFlight)
+
     def complete_with_overlap(*args, **kwargs):
-        # An unlocked cache miss can enter the provider while the first is still running.
-        try:
-            provider_overlap.wait(timeout=0.5)
-        except BrokenBarrierError:
-            pass
-        return complete(*args, **kwargs)
+        if not provider.calls:
+            provider_entered.set()
+            assert waiter_joined.wait(timeout=5)
+        response = complete(*args, **kwargs)
+        if outcome == "error" and len(provider.calls) == 1:
+            raise RuntimeError("Provider failure")
+        return LLMResponse("{}") if outcome == "incomplete" else response
 
     monkeypatch.setattr(provider, "complete", complete_with_overlap)
 
-    # Synchronize the clients so they submit the same page together.
-    def request():
-        concurrent.wait(timeout=5)
-        return client.post("/translate", json=payload)
-
     with ThreadPoolExecutor(max_workers=2) as executor:
-        responses = [executor.submit(request) for _ in range(2)]
-        results = [response.result(timeout=5) for response in responses]
-    assert all(result.status_code == 200 for result in results)
-    assert sorted(result.json()["cache_hit"] for result in results) == [False, True]
-    assert len(provider.calls) == 1
+        leader = executor.submit(client.post, "/translate", json=payload, timeout=10)
+        assert provider_entered.wait(timeout=5)
+        waiter = executor.submit(client.post, "/translate", json=payload, timeout=10)
+        results = [response.result(timeout=10) for response in (leader, waiter)]
+    status_code = 500 if outcome == "error" else 200
+    assert all(result.status_code == status_code for result in results)
+    first, second = [response.json() for response in results]
+    assert first == second
+    if outcome == "error":
+        assert first == {"error": "Internal server error"}
+        assert len(provider.calls) == 1
+        retry = client.post("/translate", json=payload)
+        assert retry.status_code == 200
+        assert not retry.json()["cache_hit"]
+        assert len(provider.calls) > 1
+    else:
+        assert first["status"] == outcome
+        calls = first["trace"]["steps_taken"]
+        assert len(provider.calls) == calls
+        retry = client.post("/translate", json=payload)
+        assert retry.status_code == 200
+        assert retry.json()["cache_hit"] is (outcome == "complete")
+        assert len(provider.calls) == calls * (2 if outcome == "incomplete" else 1)
 
 
 def test_glossary_and_cors(backend):
