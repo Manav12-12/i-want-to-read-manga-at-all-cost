@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from time import perf_counter
 from typing import Any
 
-from PIL import Image
+from PIL import ExifTags, Image, ImageOps
 
 from manga_agent.detector import BubbleDetector, sort_bubbles_rtl
 from manga_agent.dictionary import JMdictLookup
@@ -100,12 +100,17 @@ class MangaTranslationAgent:
         force_refresh: bool = False,
     ) -> PageTranslationResult:
         page_hash = compute_page_hash(image_bytes)
-        if not force_refresh:
-            cached = self.storage.get_cached_translation(page_hash, series_id)
-            if cached is not None:
-                return replace(cached, page_index=page_index)
 
         with Image.open(io.BytesIO(image_bytes)) as original:
+            if original.getexif().get(ExifTags.Base.Orientation) in (2, 3, 4, 5, 6, 7, 8):
+                # Keep reusable results in the oriented coordinate space.
+                page_hash = compute_page_hash(b"exif-transposed:" + page_hash.encode("ascii"))
+            if not force_refresh:
+                cached = self.storage.get_cached_translation(page_hash, series_id)
+                if cached is not None:
+                    return replace(cached, page_index=page_index)
+
+            ImageOps.exif_transpose(original, in_place=True)
             image = original.convert("RGB")
 
         # Sort geometry while preserving detector IDs and metadata used by OCR and tools.

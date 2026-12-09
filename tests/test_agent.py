@@ -60,7 +60,7 @@ def test_agent_fast_path_and_cache_hit(make_agent, page):
     assert not refreshed.cache_hit and refreshed.bubbles[0].translated_en == "Hurry!"
 
 
-@pytest.mark.parametrize("ocr", [("何??#", 0.45), ("ゴゴゴゴ", 0.95)])
+@pytest.mark.parametrize("ocr", [("何??#", 0.45), ("何＃＄％＆", 0.95), ("ゴゴゴゴ", 0.95)])
 def test_agent_escalates_ocr_and_repairs_overflow_via_tools(make_agent, page, ocr):
     verbose = "This extraordinarily verbose translation cannot fit inside the narrow bubble."
     provider = MockLLMProvider([
@@ -300,3 +300,33 @@ def test_agent_supplies_relevant_glossary_and_executes_lookup(make_agent, page):
     assert any(msg["content"] == lookup.output_summary for msg in tool_messages)
     assert result.trace.stop_reason == "completed"
     assert result.bubbles[0].translated_en == "The Relic!"
+
+
+@pytest.mark.parametrize(("orientation", "expected_box"), [
+    (6, BoundingBox(440, 120, 140, 180)),
+    (8, BoundingBox(140, 660, 140, 180)),
+])
+def test_agent_uses_oriented_jpeg_geometry(make_agent, orientation, expected_box):
+    raw = Image.new("RGB", (960, 720), "#333333")
+    ImageDraw.Draw(raw).rectangle((120, 140, 299, 279), fill="white")
+    exif = Image.Exif()
+    exif[274] = orientation
+    buffer = io.BytesIO()
+    raw.save(buffer, format="JPEG", quality=95, exif=exif)
+    image_bytes = buffer.getvalue()
+
+    agent = make_agent(MockLLMProvider([translation("Go!"), translation("Go!")]))
+    agent.detector = ConnectedComponentDetector()
+    raw_buffer = io.BytesIO()
+    raw.save(raw_buffer, format="JPEG", quality=95)
+    legacy = agent.translate_page(raw_buffer.getvalue(), "legacy")
+    # Older versions cached the raw coordinate space under the tagged JPEG's hash.
+    legacy.page_hash = hashlib.sha256(image_bytes).hexdigest()
+    legacy.trace.page_hash = legacy.page_hash
+    agent.storage.put_cached_translation(legacy)
+
+    result = agent.translate_page(image_bytes, "legacy")
+    assert not result.cache_hit
+    assert (result.image_width, result.image_height) == (720, 960)
+    assert [bubble.bbox for bubble in result.bubbles] == [expected_box]
+    assert agent.translate_page(image_bytes, "legacy").cache_hit

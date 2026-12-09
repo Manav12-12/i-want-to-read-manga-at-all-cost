@@ -49,9 +49,13 @@ export function isMangaImage({ width, height }) {
   return width >= 240 && height >= 240;
 }
 
+export function isTranslationAvailable(page) {
+  return !page.translated && !page.result && !page.pending && !page.error;
+}
+
 export function selectPrefetchTargets(imageDescriptors, currentIndex, lookahead = 2) {
   return imageDescriptors.slice(currentIndex + 1)
-    .filter((image) => !image.translated && isMangaImage(image))
+    .filter((image) => isTranslationAvailable(image) && isMangaImage(image))
     .slice(0, Math.max(0, lookahead));
 }
 

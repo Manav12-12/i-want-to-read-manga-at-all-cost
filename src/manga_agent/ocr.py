@@ -4,7 +4,7 @@ import re
 from dataclasses import replace
 from collections.abc import Callable, Mapping
 from typing import Protocol, runtime_checkable
-from unicodedata import category
+from unicodedata import category, normalize
 
 from PIL import Image
 
@@ -13,6 +13,7 @@ from .models import DetectedBubble, OcrCandidate
 _JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff々]")
 _KATAKANA = re.compile(r"[ァ-ヺー]+")
 _ELONGATED_SFX = re.compile(r"(?:ドカ|ドゴ|ズド|バ|ガ|ゴ)ー+ン")
+_DIALOGUE_PUNCTUATION = frozenset("。、「」『』・…ー〜~.,!?()〈〉《》【】“”‘’\"'")
 Model = Callable[[Image.Image], str | tuple[str, float]]
 
 
@@ -21,9 +22,15 @@ def classify_ocr_candidate(
 ) -> OcrCandidate:
     text = text.strip()
     japanese_count = len(_JAPANESE.findall(text))
+    normalized = normalize("NFKC", text)
     symbols = sum(
-        ord(char) < 128 and category(char)[0] in "PS" for char in text
+        category(char)[0] in "PS" and char not in _DIALOGUE_PUNCTUATION
+        for char in normalized
     )
+    # Exclamation and question marks are dialogue on their own, but can be
+    # part of a garbled symbol sequence such as "何??#".
+    if symbols:
+        symbols += normalized.count("!") + normalized.count("?")
     core = text.rstrip("！？!?。…")
     is_sfx = bool(
         _KATAKANA.fullmatch(core)
