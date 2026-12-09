@@ -266,7 +266,7 @@ def test_mock_ocr_engine_and_lazy_manga_ocr_engine():
     assert isinstance(engine, OcrEngine)
     assert engine.is_available() is True
     out = engine.recognize(img, b1)
-    assert out == OcrCandidate("b1", "行くぞ！", 0.85, is_sfx=False, needs_vision_fallback=False)
+    assert out == OcrCandidate("b1", "行くぞ！", 0.0, is_sfx=False, needs_vision_fallback=True)
     assert seen_sizes == [(120, 180)]
 
     # When loader raises ImportError and fallback_on_missing=True, gracefully escalate to vision
@@ -280,3 +280,13 @@ def test_mock_ocr_engine_and_lazy_manga_ocr_engine():
     strict_engine = MangaOcrEngine(loader=missing_loader, fallback_on_missing=False)
     with pytest.raises(ImportError):
         strict_engine.recognize(img, b1)
+
+
+@pytest.mark.parametrize(("confidence", "escalate"), [(0.91, False), (0.41, True)])
+def test_manga_ocr_adapter_preserves_reported_confidence(confidence, escalate):
+    image = Image.new("RGB", (100, 100))
+    bubble = DetectedBubble("b1", BoundingBox(10, 10, 50, 50), 0)
+    engine = MangaOcrEngine(loader=lambda: lambda crop: ("大丈夫ですか？", confidence))
+    candidate = engine.recognize(image, bubble)
+    assert candidate.confidence == confidence
+    assert candidate.needs_vision_fallback is escalate

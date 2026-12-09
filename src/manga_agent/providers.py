@@ -6,7 +6,7 @@ import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypedDict, runtime_checkable
 from urllib.parse import urlparse
 
 import httpx
@@ -35,6 +35,9 @@ class LLMResponse:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     raw_error: str | None = None
+    # Keep numeric counters for callers and distinguish an explicit zero from missing usage.
+    prompt_usage_missing: bool = True
+    completion_usage_missing: bool = True
 
 
 @runtime_checkable
@@ -44,16 +47,37 @@ class LLMProvider(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         images: list[dict[str, Any]] | None = None,
+        *,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse: ...
 
 
-def _safe_int(value: Any) -> int:
-    if value is None or isinstance(value, bool):
-        return 0
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return 0
+def _usage_count(value: Any) -> int | None:
+    if type(value) is int:
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        try:
+            count = int(value)
+        except ValueError:
+            return None
+        return count if count >= 0 else None
+    return None
+
+
+class _TokenUsage(TypedDict):
+    prompt_tokens: int
+    completion_tokens: int
+    prompt_usage_missing: bool
+    completion_usage_missing: bool
+
+
+def _token_usage(prompt: int | None, completion: int | None) -> _TokenUsage:
+    return {
+        "prompt_tokens": prompt or 0,
+        "completion_tokens": completion or 0,
+        "prompt_usage_missing": prompt is None,
+        "completion_usage_missing": completion is None,
+    }
 
 
 def _truncate_error(text: str, limit: int = 500) -> str:
@@ -186,6 +210,8 @@ def _clone_response(resp: LLMResponse) -> LLMResponse:
         prompt_tokens=resp.prompt_tokens,
         completion_tokens=resp.completion_tokens,
         raw_error=resp.raw_error,
+        prompt_usage_missing=resp.prompt_usage_missing,
+        completion_usage_missing=resp.completion_usage_missing,
     )
 
 
@@ -337,11 +363,15 @@ class OpenAICompatibleProvider(_BaseHttpProvider):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         images: list[dict[str, Any]] | None = None,
+        *,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._format_messages(messages, images),
         }
+        if max_output_tokens is not None:
+            payload["max_completion_tokens"] = max_output_tokens
         if tools:
             payload["tools"] = [
                 {"type": "function", "function": _normalize_tool_schema(tool)} for tool in tools
@@ -356,13 +386,17 @@ class OpenAICompatibleProvider(_BaseHttpProvider):
         if err is not None or data is None:
             return LLMResponse(raw_error=err or "Unknown OpenAI provider error")
 
+        usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
+        token_usage = _token_usage(
+            _usage_count(usage.get("prompt_tokens")), _usage_count(usage.get("completion_tokens")),
+        )
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices:
-            return LLMResponse(raw_error="OpenAI response missing 'choices'")
+            return LLMResponse(raw_error="OpenAI response missing 'choices'", **token_usage)
         first_choice = choices[0]
         message = first_choice.get("message") if isinstance(first_choice, Mapping) else None
         if not isinstance(message, Mapping):
-            return LLMResponse(raw_error="OpenAI response missing choice message")
+            return LLMResponse(raw_error="OpenAI response missing choice message", **token_usage)
 
         content = _extract_text_content(message.get("content"))
         tool_calls: list[ProviderToolCall] = []
@@ -387,12 +421,10 @@ class OpenAICompatibleProvider(_BaseHttpProvider):
                     )
                 )
 
-        usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
         return LLMResponse(
             content=content,
             tool_calls=tool_calls,
-            prompt_tokens=_safe_int(usage.get("prompt_tokens")),
-            completion_tokens=_safe_int(usage.get("completion_tokens")),
+            **token_usage,
         )
 
 
@@ -502,8 +534,12 @@ class GeminiProvider(_BaseHttpProvider):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         images: list[dict[str, Any]] | None = None,
+        *,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         payload = self._format_request(messages, tools, images)
+        if max_output_tokens is not None:
+            payload["generationConfig"] = {"maxOutputTokens": max_output_tokens}
         headers = {
             "x-goog-api-key": self.api_key,
             "Content-Type": "application/json",
@@ -512,9 +548,20 @@ class GeminiProvider(_BaseHttpProvider):
         if err is not None or data is None:
             return LLMResponse(raw_error=err or "Unknown Gemini provider error")
 
+        usage = data.get("usageMetadata")
+        usage = usage if isinstance(usage, Mapping) else {}
+        completion_tokens = _usage_count(usage.get("candidatesTokenCount"))
+        thoughts = _usage_count(usage.get("thoughtsTokenCount"))
+        if thoughts is not None:
+            completion_tokens = (completion_tokens or 0) + thoughts
+        total = _usage_count(usage.get("totalTokenCount"))
+        prompt = _usage_count(usage.get("promptTokenCount"))
+        if total is not None and prompt is not None and total >= prompt:
+            completion_tokens = max(completion_tokens or 0, total - prompt)
+        token_usage = _token_usage(prompt, completion_tokens)
         candidates = data.get("candidates")
         if not isinstance(candidates, list) or not candidates:
-            return LLMResponse(raw_error="Gemini response missing 'candidates'")
+            return LLMResponse(raw_error="Gemini response missing 'candidates'", **token_usage)
         first = candidates[0]
         content_obj = first.get("content") if isinstance(first, Mapping) else None
         parts = content_obj.get("parts") if isinstance(content_obj, Mapping) else None
@@ -543,14 +590,10 @@ class GeminiProvider(_BaseHttpProvider):
                     )
                 )
 
-        usage = (
-            data.get("usageMetadata") if isinstance(data.get("usageMetadata"), Mapping) else {}
-        )
         return LLMResponse(
             content="".join(text_chunks),
             tool_calls=tool_calls,
-            prompt_tokens=_safe_int(usage.get("promptTokenCount")),
-            completion_tokens=_safe_int(usage.get("candidatesTokenCount")),
+            **token_usage,
         )
 
 
@@ -616,12 +659,16 @@ class OllamaProvider(_BaseHttpProvider):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         images: list[dict[str, Any]] | None = None,
+        *,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._format_messages(messages, images),
             "stream": False,
         }
+        if max_output_tokens is not None:
+            payload["options"] = {"num_predict": max_output_tokens}
         if tools:
             payload["tools"] = [
                 {"type": "function", "function": _normalize_tool_schema(tool)} for tool in tools
@@ -632,9 +679,12 @@ class OllamaProvider(_BaseHttpProvider):
         if err is not None or data is None:
             return LLMResponse(raw_error=err or "Unknown Ollama provider error")
 
+        token_usage = _token_usage(
+            _usage_count(data.get("prompt_eval_count")), _usage_count(data.get("eval_count")),
+        )
         message = data.get("message")
         if not isinstance(message, Mapping):
-            return LLMResponse(raw_error="Ollama response missing 'message'")
+            return LLMResponse(raw_error="Ollama response missing 'message'", **token_usage)
 
         content = _extract_text_content(message.get("content"))
         tool_calls: list[ProviderToolCall] = []
@@ -662,8 +712,7 @@ class OllamaProvider(_BaseHttpProvider):
         return LLMResponse(
             content=content,
             tool_calls=tool_calls,
-            prompt_tokens=_safe_int(data.get("prompt_eval_count")),
-            completion_tokens=_safe_int(data.get("eval_count")),
+            **token_usage,
         )
 
 
@@ -692,12 +741,15 @@ class MockLLMProvider:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         images: list[dict[str, Any]] | None = None,
+        *,
+        max_output_tokens: int | None = None,
     ) -> LLMResponse:
         self.calls.append(
             {
                 "messages": copy.deepcopy(messages),
                 "tools": copy.deepcopy(tools),
                 "images": copy.deepcopy(images),
+                "max_output_tokens": max_output_tokens,
             }
         )
         if self._responder is not None:
@@ -712,9 +764,6 @@ class MockLLMProvider:
             return _clone_response(self._default_response)
         return LLMResponse(
             content='{"translations": []}',
-            tool_calls=[],
-            prompt_tokens=0,
-            completion_tokens=0,
         )
 
 

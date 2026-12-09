@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from time import perf_counter
 from typing import Any
 
@@ -52,6 +52,13 @@ def _translation_rows(content: str) -> dict[str, tuple[str, str | None]]:
                 text.strip(), source.strip() if isinstance(source, str) and source.strip() else None
             )
     return translations
+
+
+def _estimate_text_tokens(value: Any) -> int:
+    # A byte-based estimate leaves headroom for Japanese, JSON and tool schemas.
+    return len(json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), default=asdict,
+    ).encode("utf-8"))
 
 
 def _execute_tool(
@@ -135,7 +142,7 @@ class MangaTranslationAgent:
             classified = classify_ocr_candidate(
                 bubble_id, ocr.raw_text, ocr.confidence, self.config.confidence_threshold,
             )
-            if ocr.is_sfx or classified.needs_vision_fallback:
+            if ocr.needs_vision_fallback or ocr.is_sfx or classified.needs_vision_fallback:
                 vision_required.add(bubble_id)
             drafts[bubble_id] = TranslatedBubble(
                 bubble_id, bubble.bbox, ocr.raw_text, "", fit_text_to_bubble(bubble_id, bubble.bbox, ""),
@@ -160,28 +167,51 @@ class MangaTranslationAgent:
 
         seen: Counter[tuple[str, bool, str]] = Counter()
         crops: dict[str, dict[str, Any]] = {}
+        crop_tokens: dict[str, int] = {}
         fit_check_required: dict[str, str] = {}
+        checked_overflow: set[str] = set()
+
+        def unresolved(bid: str, draft: TranslatedBubble) -> bool:
+            return (
+                not draft.translated_en or not draft.layout.fits
+                or (bid in vision_required and not draft.used_vision_fallback)
+                or bid in fit_check_required
+            )
+
         escalated = set(vision_required)
         trace.stop_reason = "max_steps"
+        spent_tokens = 0
         for turn in range(self.config.max_steps):
-            if trace.prompt_tokens + trace.completion_tokens >= self.config.max_total_tokens:
-                trace.stop_reason = "max_total_tokens"
-                break
-            # The provider protocol reports actual usage only after completion.
             request = messages
             if crops:
                 request = [*messages, {
                     "role": "user",
                     "content": "Attached crops, in order, show bubble IDs: " + json.dumps(list(crops)),
                 }]
+            tools = schemas if turn else None
+            prompt_estimate = 64 + _estimate_text_tokens([request, tools]) + sum(crop_tokens.values())
+            output_allowance = self.config.max_total_tokens - spent_tokens - prompt_estimate
+            if output_allowance <= 0:
+                trace.stop_reason = "max_total_tokens"
+                break
             response = self.provider.complete(
-                request, tools=schemas if turn else None, images=list(crops.values()) or None,
+                request, tools=tools, images=list(crops.values()) or None,
+                max_output_tokens=output_allowance,
             )
             trace.steps_taken += 1
+            # Trace provider usage as reported. Use estimates only to fill gaps in the budget.
             trace.prompt_tokens += response.prompt_tokens
             trace.completion_tokens += response.completion_tokens
-            total_tokens = trace.prompt_tokens + trace.completion_tokens
-            if total_tokens > self.config.max_total_tokens:
+            spent_tokens += (
+                prompt_estimate if response.prompt_usage_missing and not response.prompt_tokens
+                else response.prompt_tokens
+            )
+            spent_tokens += (
+                _estimate_text_tokens([response.content, response.tool_calls])
+                if response.completion_usage_missing and not response.completion_tokens
+                else response.completion_tokens
+            )
+            if spent_tokens > self.config.max_total_tokens:
                 trace.stop_reason = "max_total_tokens"
                 break
 
@@ -192,7 +222,14 @@ class MangaTranslationAgent:
                 layout = fit_text_to_bubble(bubble_id, draft.bbox, english)
                 if not layout.fits:
                     escalated.add(bubble_id)
-                    fit_check_required.setdefault(bubble_id, english)
+                    if bubble_id in checked_overflow:
+                        checked_overflow.remove(bubble_id)
+                        fit_check_required[bubble_id] = english
+                    else:
+                        fit_check_required.setdefault(bubble_id, english)
+                elif bubble_id in checked_overflow:
+                    checked_overflow.remove(bubble_id)
+                    del fit_check_required[bubble_id]
                 if layout.fits or not draft.layout.fits or not draft.translated_en:
                     drafts[bubble_id] = replace(
                         draft, translated_en=english, layout=layout,
@@ -200,17 +237,12 @@ class MangaTranslationAgent:
                         used_vision_fallback=bubble_id in crops,
                     )
 
-            pending = {
-                bid for bid, draft in drafts.items()
-                if not draft.translated_en or not draft.layout.fits
-                or (bid in vision_required and not draft.used_vision_fallback)
-                or bid in fit_check_required
-            }
+            pending = {bid for bid, draft in drafts.items() if unresolved(bid, draft)}
             escalated.update(pending)
             if not pending and not response.tool_calls and not response.raw_error:
                 trace.stop_reason = "completed"
                 break
-            if total_tokens >= self.config.max_total_tokens:
+            if spent_tokens >= self.config.max_total_tokens:
                 trace.stop_reason = "max_total_tokens"
                 break
 
@@ -239,11 +271,18 @@ class MangaTranslationAgent:
                     })
                     if record.error is None:
                         if attachment is not None:
-                            crops[call.arguments["bubble_id"]] = attachment
+                            bid = call.arguments["bubble_id"]
+                            crops[bid] = attachment
+                            bounds = json.loads(record.output_summary)["bbox"]
+                            # Providers tokenize the image rather than its base64 transport.
+                            # Allow two tokens per 16-pixel patch plus image framing.
+                            crop_tokens[bid] = 256 + 2 * (
+                                (bounds["width"] + 15) // 16
+                            ) * ((bounds["height"] + 15) // 16)
                         elif call.name == "check_bubble_fit":
                             bid = call.arguments["bubble_id"]
                             if fit_check_required.get(bid) == call.arguments["english_text"]:
-                                del fit_check_required[bid]
+                                checked_overflow.add(bid)
                 if trace.stop_reason == "loop_guard":
                     break
             else:
@@ -268,4 +307,8 @@ class MangaTranslationAgent:
                 }, ensure_ascii=False)})
 
         trace.escalated_bubbles = [bid for bid in bubbles if bid in escalated]
-        return list(drafts.values())
+        return [
+            replace(draft, translated_en="", layout=fit_text_to_bubble(bid, draft.bbox, ""))
+            if unresolved(bid, draft) else draft
+            for bid, draft in drafts.items()
+        ]

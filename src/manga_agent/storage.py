@@ -210,6 +210,8 @@ class Storage:
         ]
 
     def put_cached_translation(self, result: PageTranslationResult) -> None:
+        if not result.is_reusable():
+            return
         payload = result.to_dict()
         payload["cache_hit"] = False
         encoded = json.dumps(payload, ensure_ascii=False)
@@ -243,6 +245,11 @@ class Storage:
         if row is None:
             return None
 
-        loaded = PageTranslationResult.from_dict(json.loads(row["payload_json"]))
+        try:
+            loaded = PageTranslationResult.from_json(row["payload_json"])
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            return None
+        if loaded.page_hash != page_hash or loaded.series_id != series_id or not loaded.is_reusable():
+            return None
         loaded.cache_hit = True
         return loaded

@@ -267,6 +267,12 @@ class PageTranslationResult:
     trace: AgentTrace
     cache_hit: bool = False
 
+    def is_reusable(self) -> bool:
+        return self.trace.stop_reason == "completed" and all(
+            bubble.translated_en.strip() and bubble.layout.fits
+            for bubble in self.bubbles
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "page_hash": self.page_hash,
