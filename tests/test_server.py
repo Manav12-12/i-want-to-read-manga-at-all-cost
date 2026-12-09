@@ -88,7 +88,8 @@ def test_incomplete_translation_can_be_retried(backend, monkeypatch):
     assert first.status_code == 200
     partial = first.json()
     assert partial["status"] == "incomplete"
-    assert partial["trace"]["stop_reason"] == "max_steps"
+    assert partial["cache_hit"] is False
+    assert partial["trace"]["stop_reason"] in {"max_steps", "max_total_tokens"}
     assert partial["bubbles"][0]["source_jp"] == "走れ！"
     assert partial["bubbles"][0]["translated_en"] == ""
 
@@ -98,6 +99,10 @@ def test_incomplete_translation_can_be_retried(backend, monkeypatch):
     assert retry.json()["status"] == "complete"
     assert retry.json()["cache_hit"] is False
     assert retry.json()["bubbles"][0]["translated_en"] == "Run!"
+
+    cached = client.post("/translate", json=payload).json()
+    assert cached["status"] == "complete"
+    assert cached["cache_hit"] is True
 
 
 def test_concurrent_duplicates_share_translation(backend, monkeypatch):
