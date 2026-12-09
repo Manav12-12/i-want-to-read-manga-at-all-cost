@@ -1,0 +1,48 @@
+#mta-overlays {
+  all: initial;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+}
+
+#mta-overlays [hidden],
+#mta-overlays[hidden] {
+  display: none !important;
+}
+
+#mta-overlays .mta-page {
+  position: absolute;
+  overflow: hidden;
+}
+
+#mta-overlays .mta-bubble-overlay {
+  all: initial;
+  position: absolute;
+  display: grid;
+  place-content: center;
+  box-sizing: border-box;
+  padding-inline: 0.35em;
+  overflow: hidden;
+  background-color: #fff;
+  color: #191919;
+  font-family: Arial, sans-serif;
+  font-weight: 600;
+  line-height: 1.28;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+#mta-overlays .mta-error {
+  position: absolute;
+  right: 1rem;
+  bottom: 1rem;
+  max-width: min(26rem, 85vw);
+  padding: 0.65rem 0.85rem;
+  border-radius: 0.4rem;
+  background: #27232e;
+  color: #fff;
+  font: 14px/1.4 system-ui, sans-serif;
+}
