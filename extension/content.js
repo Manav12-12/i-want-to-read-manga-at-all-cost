@@ -1,5 +1,5 @@
 (async () => {
-  const { defaultSettings, deriveSeriesIdFromUrl, isMangaImage, isTranslationAvailable,
+  const { defaultSettings, deriveSeriesIdFromUrl, intersectClip, isMangaImage, isTranslationAvailable,
     positionArtwork, scaleBubbleToDisplay, selectPrefetchTargets } =
     await import(browser.runtime.getURL("lib/overlay_math.js"));
 
@@ -20,6 +20,8 @@
   let prefetchAnchor;
   let prefetchRemaining = 0;
   const pages = new Map();
+  const observedPanes = new Set();
+  const clippingOverflow = new Set(["hidden", "clip", "scroll", "auto"]);
   const resizeObserver = new ResizeObserver(schedule);
   resizeObserver.observe(document.documentElement);
 
@@ -65,9 +67,30 @@
     }
   }
 
-  function visible(rect) {
-    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 &&
-      rect.top < innerHeight && rect.left < innerWidth;
+  function visibleImageRect(image, rect, viewport, panes) {
+    let visible = intersectClip(rect, viewport);
+    // The root element's overflow applies to the viewport, already intersected above.
+    for (let ancestor = image.parentElement; ancestor && ancestor !== document.documentElement;
+      ancestor = ancestor.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(ancestor);
+      const clipX = clippingOverflow.has(overflowX);
+      const clipY = clippingOverflow.has(overflowY);
+      if ((!clipX && !clipY) || !ancestor.offsetWidth || !ancestor.offsetHeight) continue;
+      panes.add(ancestor);
+      if (!visible) continue;
+      const bounds = ancestor.getBoundingClientRect();
+      const scaleX = bounds.width / ancestor.offsetWidth;
+      const scaleY = bounds.height / ancestor.offsetHeight;
+      const left = bounds.left + ancestor.clientLeft * scaleX;
+      const top = bounds.top + ancestor.clientTop * scaleY;
+      visible = intersectClip(visible, {
+        left,
+        top,
+        right: left + ancestor.clientWidth * scaleX,
+        bottom: top + ancestor.clientHeight * scaleY,
+      }, clipX, clipY);
+    }
+    return visible;
   }
 
   function pixelStyles(element, values) {
@@ -108,9 +131,22 @@
     return [...bubbles.values()];
   }
 
-  function render(page, rect, style) {
+  function render(page, rect, style, visible) {
     const { offsetWidth, offsetHeight, naturalWidth, naturalHeight } = page.image;
-    if (!offsetWidth || !offsetHeight) {
+
+    const box = imageContentBox(offsetWidth, offsetHeight, style);
+    const artwork = positionArtwork(box.width, box.height, naturalWidth, naturalHeight,
+      style.objectFit, style.objectPosition);
+    const xScale = rect.width / offsetWidth;
+    const yScale = rect.height / offsetHeight;
+    const left = rect.left + box.left * xScale;
+    const top = rect.top + box.top * yScale;
+    const width = box.width * xScale;
+    const height = box.height * yScale;
+    const right = left + width;
+    const bottom = top + height;
+    const clip = intersectClip({ left, top, right, bottom }, visible);
+    if (!clip) {
       if (page.layer) page.layer.hidden = true;
       return;
     }
@@ -127,17 +163,9 @@
       root.append(page.layer);
     }
     page.layer.hidden = false;
-    const box = imageContentBox(offsetWidth, offsetHeight, style);
-    const artwork = positionArtwork(box.width, box.height, naturalWidth, naturalHeight,
-      style.objectFit, style.objectPosition);
-    const xScale = rect.width / offsetWidth;
-    const yScale = rect.height / offsetHeight;
-    pixelStyles(page.layer, {
-      left: rect.left + box.left * xScale,
-      top: rect.top + box.top * yScale,
-      width: box.width * xScale,
-      height: box.height * yScale,
-    });
+    pixelStyles(page.layer, { left, top, width, height });
+    const insets = [clip.top - top, right - clip.right, bottom - clip.bottom, clip.left - left];
+    page.layer.style.clipPath = `inset(${insets.map((inset) => `${inset}px`).join(" ")})`;
     const { image_width, image_height } = page.result;
     page.bubbles.forEach((bubble, index) => {
       const scaled = scaleBubbleToDisplay(bubble.bbox, image_width, image_height,
@@ -200,6 +228,9 @@
 
     const candidates = [];
     const onScreen = [];
+    const panes = new Set();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const viewport = { left: 0, top: 0, right: clientWidth, bottom: clientHeight };
     for (const image of document.images) {
       const src = image.currentSrc;
       const width = image.naturalWidth;
@@ -220,15 +251,27 @@
 
       const rect = image.getBoundingClientRect();
       const style = getComputedStyle(image);
-      if (visible(rect) && style.visibility === "visible") {
+      const visible = visibleImageRect(image, rect, viewport, panes);
+      if (visible && image.offsetWidth && image.offsetHeight && style.visibility === "visible") {
         onScreen.push(page);
-        if (page.result) render(page, rect, style);
+        if (page.result) render(page, rect, style, visible);
       } else if (page.layer) {
         page.layer.hidden = true;
       }
     }
     for (const page of pages.values()) {
       if (!page.image.isConnected) forget(page);
+    }
+
+    for (const pane of observedPanes) {
+      if (panes.has(pane)) continue;
+      resizeObserver.unobserve(pane);
+      observedPanes.delete(pane);
+    }
+    for (const pane of panes) {
+      if (observedPanes.has(pane)) continue;
+      resizeObserver.observe(pane);
+      observedPanes.add(pane);
     }
 
     const error = onScreen.find((page) => page.error)?.error;

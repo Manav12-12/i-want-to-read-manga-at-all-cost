@@ -3,10 +3,7 @@
 import base64
 import json
 import re
-from _thread import LockType
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass, field
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from threading import Lock
@@ -17,7 +14,7 @@ from PIL import Image
 
 from . import __version__
 from .agent import MangaTranslationAgent
-from .models import GlossaryEntry
+from .models import GlossaryEntry, PageTranslationResult
 from .storage import compute_page_hash
 
 _ALLOWED_ORIGIN = re.compile(r"moz-extension://[a-zA-Z0-9-]+|http://127\.0\.0\.1(?::[0-9]{1,5})?")
@@ -27,12 +24,6 @@ class _RequestError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
-
-
-@dataclass
-class _Flight:
-    lock: LockType = field(default_factory=Lock)
-    users: int = 0
 
 
 def _reject_json_constant(value: str) -> None:
@@ -51,24 +42,45 @@ def create_server(
     if max_payload_bytes <= 0:
         raise ValueError("max_payload_bytes must be positive")
 
-    flights: dict[tuple[str, str], _Flight] = {}
+    flights: dict[tuple[str, str], Future[PageTranslationResult]] = {}
     flights_lock = Lock()
 
-    @contextmanager
-    def translation_lock(key: tuple[str, str]) -> Iterator[None]:
+    def translate_page(
+        image_bytes: bytes, series_id: str, page_index: int, force_refresh: bool,
+    ) -> PageTranslationResult:
+        # Validate the image in isolation so a provider failure is a server error.
+        try:
+            with Image.open(BytesIO(image_bytes)) as image:
+                limit = Image.MAX_IMAGE_PIXELS
+                if limit is not None and image.width * image.height > limit:
+                    raise _RequestError(400, "Image dimensions are too large")
+                image.load()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise _RequestError(400, "Invalid image") from exc
+        return agent.translate_page(image_bytes, series_id, page_index, force_refresh)
+
+    def translate_once(image_bytes: bytes, series_id: str, page_index: int) -> PageTranslationResult:
+        key = series_id, compute_page_hash(image_bytes)
         with flights_lock:
             flight = flights.get(key)
+            leader = flight is None
             if flight is None:
-                flight = flights[key] = _Flight()
-            flight.users += 1
+                flight = flights[key] = Future()
+        if not leader:
+            return flight.result()
+
         try:
-            with flight.lock:
-                yield
-        finally:
-            with flights_lock:
-                flight.users -= 1
-                if flight.users == 0:
+            try:
+                result = translate_page(image_bytes, series_id, page_index, False)
+            finally:
+                # Retire the flight before waking waiters so a retry starts fresh.
+                with flights_lock:
                     del flights[key]
+        except BaseException as exc:
+            flight.set_exception(exc)
+            raise
+        flight.set_result(result)
+        return result
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 30
@@ -132,20 +144,13 @@ def create_server(
             except ValueError as exc:
                 raise _RequestError(400, "Invalid base64 image") from exc
 
-            with translation_lock((compute_page_hash(image_bytes), series_id)):
-                # Validate the image in isolation so a provider failure is a server error.
-                try:
-                    with Image.open(BytesIO(image_bytes)) as image:
-                        limit = Image.MAX_IMAGE_PIXELS
-                        if limit is not None and image.width * image.height > limit:
-                            raise _RequestError(400, "Image dimensions are too large")
-                        image.load()
-                except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
-                    raise _RequestError(400, "Invalid image") from exc
-                result = agent.translate_page(image_bytes, series_id, page_index, force_refresh)
-                # Keep the legacy result fields and HTTP 200 for partial translations.
-                outcome = "complete" if result.is_reusable() else "incomplete"
-                return {**result.to_dict(), "status": outcome}
+            if force_refresh:
+                result = translate_page(image_bytes, series_id, page_index, True)
+            else:
+                result = translate_once(image_bytes, series_id, page_index)
+            # Keep the legacy result fields and HTTP 200 for partial translations.
+            outcome = "complete" if result.is_reusable() else "incomplete"
+            return {**result.to_dict(), "status": outcome}
 
         def _glossary(self, series_id: str, query: str) -> dict[str, Any]:
             if self.command == "GET":
