@@ -21,15 +21,28 @@ def _reading_bands(boxes: list[BoundingBox]) -> list[list[BoundingBox]]:
 
 def _column_order(boxes: list[BoundingBox]) -> list[BoundingBox]:
     columns: list[list[BoundingBox]] = []
-    left = float("inf")
-    for box in sorted(boxes, key=lambda box: (-box.right, box.y)):
-        if box.right <= left:
-            columns.append([])
-            left = box.x
-        columns[-1].append(box)
-        left = min(left, box.x)
+    spans: list[tuple[int, int]] = []
+    # Establish columns with narrower bubbles before assigning spanning dialogue.
+    for box in sorted(boxes, key=lambda box: (box.width, -box.right, box.y)):
+        matches = []
+        for index, (left, right) in enumerate(spans):
+            overlap = min(box.right, right) - max(box.x, left)
+            if overlap > 0:
+                matches.append((overlap, right, index))
+        if not matches:
+            spans.append((box.x, box.right))
+            columns.append([box])
+            continue
+        _, _, index = max(matches)
+        columns[index].append(box)
+        # A bridge belongs to one column and must not expand its span.
+        if len(matches) == 1:
+            left, right = spans[index]
+            spans[index] = (min(left, box.x), max(right, box.right))
     return [
-        box for column in columns for box in sorted(column, key=lambda box: box.y)
+        box
+        for index in sorted(range(len(columns)), key=lambda index: spans[index][1], reverse=True)
+        for box in sorted(columns[index], key=lambda box: (box.y, -box.right))
     ]
 
 

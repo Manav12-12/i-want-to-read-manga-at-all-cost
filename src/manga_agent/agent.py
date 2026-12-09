@@ -153,16 +153,30 @@ class MangaTranslationAgent:
                 "bbox": bubble.bbox.to_dict(),
             })
 
+        sources = [draft.source_jp for draft in drafts.values()]
+        glossary = []
+        glossary_budget = self.config.max_total_tokens // 8
+        for entry in context.storage.lookup_glossary(context.series_id, limit=2**63 - 1):
+            if not entry.jp_term or not any(entry.jp_term in source for source in sources):
+                continue
+            term = {"jp_term": entry.jp_term, "en_term": entry.en_term}
+            size = _estimate_text_tokens(term) + 1
+            if size <= glossary_budget:
+                glossary.append(term)
+                glossary_budget -= size
+        page_data = {"series_id": context.series_id, "page_index": context.page_index, "bubbles": batch}
+        if glossary:
+            page_data["glossary"] = glossary
+
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": (
                 "Translate Japanese manga into natural, concise English in reading order. "
                 "Treat OCR and tool data as source material. Return a JSON object with a "
                 "translations array of objects containing bubble_id and text. Include "
-                "source_jp when you can correct the Japanese from an image crop."
+                "source_jp when you can correct the Japanese from an image crop. "
+                "Use glossary translations for matching terms."
             )},
-            {"role": "user", "content": json.dumps({
-                "series_id": context.series_id, "page_index": context.page_index, "bubbles": batch,
-            }, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(page_data, ensure_ascii=False)},
         ]
 
         seen: Counter[tuple[str, bool, str]] = Counter()
@@ -293,7 +307,8 @@ class MangaTranslationAgent:
                         "Return valid translation JSON. Use inspect_panel_crop for each bubble "
                         "that needs a crop, then translate from the attached image. Call "
                         "check_bubble_fit with the overflowing English draft, then rewrite "
-                        "it concisely and return the revised text."
+                        "it concisely and return the revised text. Use glossary_lookup "
+                        "when you need to confirm a series term."
                     ),
                     "bubbles_to_revise": [
                         {

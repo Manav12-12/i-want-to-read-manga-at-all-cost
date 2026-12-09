@@ -3,12 +3,12 @@ import io
 import json
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from manga_agent.agent import AgentConfig, MangaTranslationAgent
-from manga_agent.detector import StaticDetector
+from manga_agent.detector import ConnectedComponentDetector, StaticDetector
 from manga_agent.dictionary import JMdictLookup
-from manga_agent.models import BoundingBox
+from manga_agent.models import BoundingBox, GlossaryEntry
 from manga_agent.ocr import MockOcrEngine
 from manga_agent.providers import LLMResponse, MockLLMProvider, ProviderToolCall
 from manga_agent.storage import Storage
@@ -215,3 +215,88 @@ def test_preserves_resolved_overlay_when_another_bubble_needs_vision(make_agent,
     result = agent.translate_page(page, "series")
     assert [bubble.translated_en for bubble in result.bubbles] == ["Run!", ""]
     assert agent.storage.get_cached_translation(result.page_hash, "series") is None
+
+
+def test_agent_preserves_columns_across_wide_dialogue(make_agent):
+    right_top = BoundingBox(270, 20, 65, 55)
+    right_bottom = BoundingBox(270, 185, 65, 55)
+    left_top = BoundingBox(65, 35, 65, 55)
+    left_bottom = BoundingBox(65, 200, 65, 55)
+    bridge = BoundingBox(110, 105, 210, 60)
+    narration = BoundingBox(20, 275, 360, 40)
+    next_right = BoundingBox(270, 345, 65, 55)
+    next_left = BoundingBox(65, 355, 65, 55)
+    expected = [
+        right_top, bridge, right_bottom, left_top, left_bottom,
+        narration, next_right, next_left,
+    ]
+    image = Image.new("RGB", (400, 600), "black")
+    draw = ImageDraw.Draw(image)
+    for box in expected:
+        draw.rectangle((box.x, box.y, box.right - 1, box.bottom - 1), fill="white")
+    page = io.BytesIO()
+    image.save(page, format="PNG")
+
+    provider = MockLLMProvider([LLMResponse(json.dumps({"translations": [
+        {"bubble_id": f"b{index}", "text": "Go"} for index in range(1, len(expected) + 1)
+    ]}))])
+    agent = make_agent(provider)
+    agent.detector = ConnectedComponentDetector()
+    agent.ocr_engine = MockOcrEngine({
+        f"b{index}": ("行け", 0.98) for index in range(1, len(expected) + 1)
+    })
+
+    result = agent.translate_page(page.getvalue(), "series")
+    assert result.trace.stop_reason == "completed"
+
+    assert [bubble.bbox for bubble in result.bubbles] == expected
+
+
+@pytest.mark.parametrize(("source", "is_sfx"), [("ドカーン！", True), ("コーヒー！", False)])
+def test_agent_inspects_elongated_sfx_but_keeps_katakana_dialogue_on_fast_path(
+    make_agent, page, source, is_sfx,
+):
+    provider = MockLLMProvider([
+        translation("Boom!" if is_sfx else "Coffee!"),
+        tool("inspect_panel_crop", {"bubble_id": "b1"}),
+        translation("Boom!"),
+    ])
+
+    result = make_agent(provider, (source, 0.98)).translate_page(page, "series")
+
+    batch = json.loads(provider.calls[0]["messages"][1]["content"])["bubbles"]
+    assert batch[0]["is_sfx"] is is_sfx
+    assert result.trace.stop_reason == "completed"
+    assert result.bubbles[0].used_vision_fallback is is_sfx
+    if is_sfx:
+        call, = result.trace.tool_calls
+        assert call.tool_name == "inspect_panel_crop" and call.error is None
+        assert provider.calls[2]["images"][0]["mime_type"] == "image/png"
+    else:
+        assert result.trace.steps_taken == 1 and not result.trace.tool_calls
+
+
+def test_agent_supplies_relevant_glossary_and_executes_lookup(make_agent, page):
+    provider = MockLLMProvider([
+        translation("A treasure!"),
+        tool("glossary_lookup", {"query": "秘宝"}),
+        tool("inspect_panel_crop", {"bubble_id": "b1"}),
+        translation("The Relic!"),
+    ])
+    agent = make_agent(provider, ("秘宝だ！", 0.65))
+    agent.storage.upsert_glossary(GlossaryEntry("series", "秘宝", "The Relic", "term"))
+    agent.storage.upsert_glossary(GlossaryEntry("series", "王", "King", "title"))
+    agent.storage.upsert_glossary(GlossaryEntry("other", "秘宝", "Treasure", "term"))
+
+    result = agent.translate_page(page, "series")
+
+    prompt = json.loads(provider.calls[0]["messages"][1]["content"])
+    entries = prompt["glossary"]
+    assert [(entry["jp_term"], entry["en_term"]) for entry in entries] == [("秘宝", "The Relic")]
+    lookup = result.trace.tool_calls[0]
+    assert lookup.tool_name == "glossary_lookup" and lookup.error is None
+    assert json.loads(lookup.output_summary)["entries"][0]["en_term"] == "The Relic"
+    tool_messages = [msg for msg in provider.calls[-1]["messages"] if msg["role"] == "tool"]
+    assert any(msg["content"] == lookup.output_summary for msg in tool_messages)
+    assert result.trace.stop_reason == "completed"
+    assert result.bubbles[0].translated_en == "The Relic!"

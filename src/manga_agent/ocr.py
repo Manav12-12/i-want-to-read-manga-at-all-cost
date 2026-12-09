@@ -12,6 +12,7 @@ from .models import DetectedBubble, OcrCandidate
 
 _JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff々]")
 _KATAKANA = re.compile(r"[ァ-ヺー]+")
+_ELONGATED_SFX = re.compile(r"(?:ドカ|ドゴ|ズド|バ|ガ|ゴ)ー+ン")
 Model = Callable[[Image.Image], str | tuple[str, float]]
 
 
@@ -26,7 +27,11 @@ def classify_ocr_candidate(
     core = text.rstrip("！？!?。…")
     is_sfx = bool(
         _KATAKANA.fullmatch(core)
-        and (core.endswith("ッ") or re.fullmatch(r"(.{1,3})\1+", core))
+        and (
+            core.endswith("ッ")
+            or re.fullmatch(r"(.{1,3})\1+", core)
+            or _ELONGATED_SFX.fullmatch(core)
+        )
     )
     escalate = (
         confidence < confidence_threshold
