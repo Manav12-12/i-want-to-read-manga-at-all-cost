@@ -4,6 +4,7 @@ import base64
 import json
 import re
 from concurrent.futures import Future
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from threading import Lock
@@ -67,7 +68,8 @@ def create_server(
             if flight is None:
                 flight = flights[key] = Future()
         if not leader:
-            return flight.result()
+            result = flight.result()
+            return replace(result, page_index=page_index, cache_hit=result.is_reusable())
 
         try:
             try:
