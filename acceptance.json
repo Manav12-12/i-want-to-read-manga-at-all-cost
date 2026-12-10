@@ -71,9 +71,9 @@
       "review_required": true,
       "execution": {
         "agent_mode": "investigation",
-        "provider": "codex",
+        "provider": "agy",
         "instructions": {
-          "objective": "Audit the assembled manga-translator-agent candidate against docs/implementation-plan.md. Verify: (1) RTL bubble sorting handles wide spanning narration boxes, (2) agent uses fast-path plus genuine tool-calling escalation for low OCR / SFX / bubble overflow with loop guards, (3) HTTP server binds 127.0.0.1 and enforces payload guards + cache deduplication, (4) Firefox extension properly captures images, maps overlays to display size, and toggles cleanly on Alt+T, and (5) real Firefox E2E test genuinely exercises the browser workflow. Report any defects concisely."
+          "objective": "Audit the assembled manga-translator-agent candidate against docs/implementation-plan.md. Verify: (1) RTL bubble sorting handles wide spanning narration boxes, (2) agent uses fast-path plus genuine tool-calling escalation for low OCR / SFX / bubble overflow with loop guards, (3) HTTP server binds 127.0.0.1 and enforces payload guards + cache deduplication, (4) Firefox extension properly captures images, maps overlays to display size, and toggles cleanly on Alt+T, and (5) real Firefox E2E test genuinely exercises the browser workflow. Do NOT modify any repository files. Return raw JSON with keys: verdict (PASS|FAIL|INCONCLUSIVE|BLOCKED), summary, findings."
         },
         "limits": {
           "timeout_seconds": 300
