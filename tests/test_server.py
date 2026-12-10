@@ -123,37 +123,57 @@ def test_concurrent_duplicates_share_translation(backend, monkeypatch, outcome):
         if not provider.calls:
             provider_entered.set()
             assert waiter_joined.wait(timeout=5)
-        response = complete(*args, **kwargs)
-        if outcome == "error" and len(provider.calls) == 1:
+        if outcome == "error" and not provider.calls:
+            provider.calls.append({"messages": args[0]})
             raise RuntimeError("Provider failure")
-        return LLMResponse("{}") if outcome == "incomplete" else response
+        if outcome == "incomplete":
+            provider.calls.append({"messages": args[0]})
+            return LLMResponse("{}")
+        return complete(*args, **kwargs)
 
     monkeypatch.setattr(provider, "complete", complete_with_overlap)
 
+    leader_payload = {**payload, "page_index": 3}
+    waiter_payload = {**payload, "page_index": 9}
+    retry_payload = {**payload, "page_index": 12}
+
     with ThreadPoolExecutor(max_workers=2) as executor:
-        leader = executor.submit(client.post, "/translate", json=payload, timeout=10)
+        leader = executor.submit(client.post, "/translate", json=leader_payload, timeout=10)
         assert provider_entered.wait(timeout=5)
-        waiter = executor.submit(client.post, "/translate", json=payload, timeout=10)
+        waiter = executor.submit(client.post, "/translate", json=waiter_payload, timeout=10)
         results = [response.result(timeout=10) for response in (leader, waiter)]
     status_code = 500 if outcome == "error" else 200
     assert all(result.status_code == status_code for result in results)
     first, second = [response.json() for response in results]
-    assert first == second
     if outcome == "error":
-        assert first == {"error": "Internal server error"}
+        assert first == second == {"error": "Internal server error"}
         assert len(provider.calls) == 1
-        retry = client.post("/translate", json=payload)
+        retry = client.post("/translate", json=retry_payload)
         assert retry.status_code == 200
-        assert not retry.json()["cache_hit"]
-        assert len(provider.calls) > 1
+        retry_body = retry.json()
+        assert retry_body["status"] == "complete"
+        assert retry_body["page_index"] == 12
+        assert retry_body["cache_hit"] is False
+        assert retry_body["bubbles"][0]["translated_en"] == "Run!"
+        assert len(provider.calls) == 2
     else:
-        assert first["status"] == outcome
+        assert first["status"] == second["status"] == outcome
+        assert first["page_index"] == 3
+        assert second["page_index"] == 9
+        assert first["cache_hit"] is False
+        assert second["cache_hit"] is (outcome == "complete")
+        assert {**first, "page_index": 9, "cache_hit": second["cache_hit"]} == second
         calls = first["trace"]["steps_taken"]
         assert len(provider.calls) == calls
-        retry = client.post("/translate", json=payload)
+        monkeypatch.setattr(provider, "complete", complete)
+        retry = client.post("/translate", json=retry_payload)
         assert retry.status_code == 200
-        assert retry.json()["cache_hit"] is (outcome == "complete")
-        assert len(provider.calls) == calls * (2 if outcome == "incomplete" else 1)
+        retry_body = retry.json()
+        assert retry_body["status"] == "complete"
+        assert retry_body["page_index"] == 12
+        assert retry_body["cache_hit"] is (outcome == "complete")
+        assert retry_body["bubbles"][0]["translated_en"] == "Run!"
+        assert len(provider.calls) == calls + (1 if outcome == "incomplete" else 0)
 
 
 def test_glossary_and_cors(backend):
