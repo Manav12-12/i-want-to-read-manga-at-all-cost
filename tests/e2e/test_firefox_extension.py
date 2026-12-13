@@ -263,7 +263,7 @@ def extension_console(firefox: webdriver.Firefox, tmp_path: Path) -> Iterator[No
         })();
     """)
     # Task 9 specifies the temporary add-on API, which newer Selenium deprecates.
-    assert firefox.install_addon(str(addon), temporary=True) == "manga-translator-agent@local"
+    assert firefox.install_addon(str(addon), temporary=True) == "i-want-to-read-manga-at-all-cost@local"
     yield
     log = (tmp_path / "firefox.log").read_text(errors="replace")
     assert "MTA_BACKGROUND_READY" in log, log

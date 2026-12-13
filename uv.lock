@@ -375,6 +375,46 @@ wheels = [
 ]
 
 [[package]]
+name = "i-want-to-read-manga-at-all-cost"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "httpx" },
+    { name = "pillow" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "selenium" },
+]
+local-ocr = [
+    { name = "manga-ocr" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "selenium" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "manga-ocr", marker = "extra == 'local-ocr'", specifier = ">=0.1.11" },
+    { name = "pillow", specifier = ">=10.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
+    { name = "selenium", marker = "extra == 'dev'", specifier = ">=4.0" },
+]
+provides-extras = ["local-ocr", "dev"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8.0" },
+    { name = "selenium", specifier = ">=4.0" },
+]
+
+[[package]]
 name = "idna"
 version = "3.21"
 source = { registry = "https://pypi.org/simple" }
@@ -510,46 +550,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/39/a5/197236506b0addce30dbf604f847e1380dbd32942b3f9c4520d363e770f6/manga_ocr-0.1.16.tar.gz", hash = "sha256:3757911491b51b517f0f7612654604b7d1bbb5b099bb5c92543ad9da20c5282f", size = 1179913, upload-time = "2026-07-19T08:44:27.888Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f9/ad/0e654d11a16da9255992bc0ed4b60c6dda994b53e1b375db8efd082b00df/manga_ocr-0.1.16-py3-none-any.whl", hash = "sha256:178c4e3524122f1bcfd4c98aa88b30da018882c0862386d02e5ba6b169d49880", size = 69655, upload-time = "2026-07-19T08:44:26.18Z" },
-]
-
-[[package]]
-name = "manga-translator-agent"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "httpx" },
-    { name = "pillow" },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "selenium" },
-]
-local-ocr = [
-    { name = "manga-ocr" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "selenium" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "manga-ocr", marker = "extra == 'local-ocr'", specifier = ">=0.1.11" },
-    { name = "pillow", specifier = ">=10.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "selenium", marker = "extra == 'dev'", specifier = ">=4.0" },
-]
-provides-extras = ["local-ocr", "dev"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=8.0" },
-    { name = "selenium", specifier = ">=4.0" },
 ]
 
 [[package]]

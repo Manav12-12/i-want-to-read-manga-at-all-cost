@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Manga Translator Agent",
+  "name": "I Want To Read Manga At All Cost",
   "version": "0.1.0",
   "description": "Translate manga images with a local backend and display the English over the original bubbles.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "manga-translator-agent@local",
+      "id": "i-want-to-read-manga-at-all-cost@local",
       "data_collection_permissions": { "required": ["none"] }
     }
   },

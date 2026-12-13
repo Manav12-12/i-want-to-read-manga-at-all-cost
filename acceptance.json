@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "project": "manga-translator-agent",
-  "description": "Project acceptance specification for manga-translator-agent including real Firefox WebExtension E2E verification.",
+  "project": "i-want-to-read-manga-at-all-cost",
+  "description": "Project acceptance specification for i-want-to-read-manga-at-all-cost including real Firefox WebExtension E2E verification.",
   "readiness_categories": ["unit", "build", "security"],
   "checks": [
     {

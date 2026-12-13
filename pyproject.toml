@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "manga-translator-agent"
+name = "i-want-to-read-manga-at-all-cost"
 version = "0.1.0"
 description = "Local tool-calling Japanese-to-English manga translation backend and Firefox WebExtension"
 requires-python = ">=3.11"
@@ -29,6 +29,7 @@ dev = [
 
 [project.scripts]
 manga-agent = "manga_agent.cli:main"
+i-want-to-read-manga-at-all-cost = "manga_agent.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

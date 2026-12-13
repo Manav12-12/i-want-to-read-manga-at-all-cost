@@ -1,6 +1,6 @@
 ---
 version: 1
-project: manga-translator-agent
+project: i-want-to-read-manga-at-all-cost
 default_provider: agy
 protected_paths:
   - WORKFLOW.md
@@ -42,7 +42,7 @@ prerequisite_authority:
 acceptance_path: acceptance.json
 ---
 
-# Manga Translator Agent Workflow Policy
+# I Want To Read Manga At All Cost Workflow Policy
 
 Implement every task according to `docs/implementation-plan.md` using TDD inside your isolated Git checkout.
 Do not modify protected policy, acceptance, or plan files.

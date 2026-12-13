@@ -338,4 +338,4 @@
     schedule();
   });
   schedule();
-})().catch((error) => console.error("Manga Translator Agent failed to initialize", error));
+})().catch((error) => console.error("i-want-to-read-manga-at-all-cost failed to initialize", error));
